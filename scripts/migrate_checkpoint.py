@@ -5,7 +5,7 @@ list values from config.json (e.g. crop_shape: [84, 84]) are passed straight to 
 tuples, which then fail to save. Here we convert them to tuples first. Same CLI as the original:
 
     uv run python scripts/migrate_checkpoint.py --pretrained-path lerobot/diffusion_pusht \
-        --output-dir outputs/checkpoints/diffusion_pusht_migrated
+        --output-dir runs/pretrained/checkpoint
 """
 
 from typing import get_type_hints
