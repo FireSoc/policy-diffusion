@@ -1,0 +1,35 @@
+# Base experiment config. Experiment files in configs/experiment/ override any subset of these keys.
+name: base
+seed: 0                      # master seed: split + random selection
+
+data:
+  repo_id: lerobot/pusht
+  keypoints_repo_id: lerobot/pusht_keypoints   # block pose for demos (decisions.md D1)
+  n_init: 50                 # initial train set size; tuned in Phase 1 (target baseline success 20-60%)
+  budget: 25                 # demos each non-baseline arm adds
+
+seeds:                       # env reset seeds; two disjoint contiguous blocks
+  eval_start: 100000
+  eval_n: 300
+  selection_start: 200000
+  selection_n: 200
+
+train:
+  seeds: [0, 1, 2]           # training seeds per arm
+  steps: 200000              # PushT recipe; may be reduced after the step-count pilot (feasibility §8)
+  batch_size: 64
+  num_workers: 8
+  device: auto               # auto -> cuda > mps > cpu
+  save_freq: 25000
+  log_freq: 200
+  extra_args: []             # raw extra lerobot-train flags, e.g. ["--policy.use_amp=true"]
+
+eval:
+  batch_size: 50             # envs stepped in lockstep per policy call
+  noise_scheduler: DDPM      # DDPM | DDIM  (sampler comparison pending, feasibility §8)
+  inference_steps: 100
+  success_threshold: 0.95    # gym-pusht: success iff coverage > 0.95
+  bootstrap_samples: 10000
+
+paths:
+  runs_dir: runs

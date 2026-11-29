@@ -1,0 +1,19 @@
+# Tiny end-to-end run for local debugging (Mac/CPU). Not an experiment.
+name: smoke
+data:
+  n_init: 10
+seeds:
+  eval_n: 4
+  selection_n: 4
+train:
+  seeds: [0]
+  steps: 20
+  batch_size: 8
+  num_workers: 2
+  save_freq: 20
+  log_freq: 10
+eval:
+  batch_size: 4
+  noise_scheduler: DDIM
+  inference_steps: 10
+  bootstrap_samples: 1000
