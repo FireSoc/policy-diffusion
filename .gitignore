@@ -5,9 +5,15 @@ build/
 dist/
 wheels/
 *.egg-info
+.pytest_cache/
+.ruff_cache/
 
 # Virtual environments
 .venv
 
-# Eval / rollout outputs
+# Experiment outputs (checkpoints, rollouts, frames, evals)
+runs/
 outputs/
+
+# Local tool settings
+.claude/settings.local.json
