@@ -30,6 +30,8 @@ class SeedsConfig:
     eval_n: int = 300
     selection_start: int = 200_000
     selection_n: int = 200
+    dev_start: int = 300_000  # tuning only (sampler, step count); never for reported results
+    dev_n: int = 200
 
 
 @dataclass(frozen=True)

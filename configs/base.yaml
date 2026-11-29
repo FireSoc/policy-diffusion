@@ -8,11 +8,13 @@ data:
   n_init: 50                 # initial train set size; tuned in Phase 1 (target baseline success 20-60%)
   budget: 25                 # demos each non-baseline arm adds
 
-seeds:                       # env reset seeds; two disjoint contiguous blocks
+seeds:                       # env reset seeds; three disjoint contiguous blocks
   eval_start: 100000
   eval_n: 300
   selection_start: 200000
   selection_n: 200
+  dev_start: 300000         # tuning only (sampler choice, step-count pilot); never reported
+  dev_n: 200
 
 train:
   seeds: [0, 1, 2]           # training seeds per arm

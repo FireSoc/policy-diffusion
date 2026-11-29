@@ -162,28 +162,35 @@ def eval_arm_seed(
     seed_set: str = "eval",
     n: int | None = None,
     device="auto",
+    step: int | None = None,
 ) -> dict:
-    """Evaluate one trained (arm, seed) checkpoint on the experiment's eval or selection seeds."""
+    """Evaluate one trained (arm, seed) checkpoint on the experiment's eval, selection or dev seeds.
+
+    `step` picks an intermediate checkpoint (checkpoints/<step:06d>/) instead of the last one.
+    """
     from dengine.train import checkpoint_path, get_split, log_compute
 
     split = get_split(cfg)
-    seeds = {"eval": split.eval_seeds, "selection": split.selection_seeds}[seed_set]
+    seeds = {"eval": split.eval_seeds, "selection": split.selection_seeds, "dev": split.dev_seeds}[seed_set]
     seeds = list(seeds[:n]) if n else list(seeds)
     e = cfg.eval
     tag = sampler_tag(e.noise_scheduler, e.inference_steps)
-    suffix = f"_n{n}" if n else ""
+    suffix = (f"_n{n}" if n else "") + (f"_step{step}" if step else "")
     out = cfg.exp_dir / "eval" / arm / f"seed{train_seed}" / f"{seed_set}_{tag}{suffix}"
+    ckpt = checkpoint_path(cfg, arm, train_seed)
+    if step:
+        ckpt = ckpt.parent.parent / f"{step:06d}" / "pretrained_model"
     already = (out / "summary.json").exists()
     device = resolve_device(device if device != "auto" else cfg.train.device)
     summary = evaluate_checkpoint(
-        checkpoint_path(cfg, arm, train_seed),
+        ckpt,
         seeds,
         out,
         device=device,
         batch_size=e.batch_size,
         noise_scheduler=e.noise_scheduler,
         inference_steps=e.inference_steps,
-        meta={"arm": arm, "train_seed": train_seed, "seed_set": seed_set},
+        meta={"arm": arm, "train_seed": train_seed, "seed_set": seed_set, "train_step": step or "last"},
     )
     if not already:
         n_gpus = 1 if device == "cuda" else 0
@@ -210,7 +217,8 @@ def main():
     ap.add_argument("--config", nargs="+", default=["configs/base.yaml"])
     ap.add_argument("--arm", default="baseline")
     ap.add_argument("--train-seed", type=int, default=None, help="default: every seed in train.seeds")
-    ap.add_argument("--seed-set", default="eval", choices=["eval", "selection"])
+    ap.add_argument("--seed-set", default="eval", choices=["eval", "selection", "dev"])
+    ap.add_argument("--step", type=int, default=None, help="intermediate checkpoint step (default: last)")
     ap.add_argument("--n", type=int, default=None, help="only the first n seeds of the set")
     ap.add_argument("--device", default="auto")
     # Ad-hoc mode: any checkpoint on an explicit seed range.
@@ -249,7 +257,7 @@ def main():
     seeds = [args.train_seed] if args.train_seed is not None else list(cfg.train.seeds)
     per_seed = []
     for ts in seeds:
-        s = eval_arm_seed(cfg, args.arm, ts, args.seed_set, args.n, args.device)
+        s = eval_arm_seed(cfg, args.arm, ts, args.seed_set, args.n, args.device, args.step)
         lo, hi = s["success_wilson95"]
         print(
             f"[eval] {args.arm} seed{ts}: success {s['success_rate']:.3f} [{lo:.3f}, {hi:.3f}] "

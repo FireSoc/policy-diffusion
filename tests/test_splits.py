@@ -24,15 +24,17 @@ def test_invalid_n_init(n_init):
         split_episodes(206, n_init, seed=0)
 
 
-def test_default_eval_and_selection_seeds_disjoint():
-    ev, sel = env_seed_lists(SeedsConfig())
-    assert len(ev) == 300 and len(sel) == 200
-    assert set(ev).isdisjoint(sel)
+def test_default_seed_blocks_disjoint():
+    ev, sel, dev = env_seed_lists(SeedsConfig())
+    assert len(ev) == 300 and len(sel) == 200 and len(dev) == 200
+    assert set(ev).isdisjoint(sel) and set(ev).isdisjoint(dev) and set(sel).isdisjoint(dev)
 
 
 def test_overlapping_seed_ranges_raise():
     with pytest.raises(ValueError, match="overlap"):
         env_seed_lists(SeedsConfig(eval_start=0, eval_n=10, selection_start=5, selection_n=10))
+    with pytest.raises(ValueError, match="overlap"):
+        env_seed_lists(SeedsConfig(selection_start=0, selection_n=10, dev_start=9, dev_n=10))
 
 
 def test_split_roundtrip(tmp_path):

@@ -2,8 +2,9 @@
 
 - The demo split is a seeded permutation of all episode IDs: the first `n_init` are the initial train
   set, the rest are the retrieval pool. Selectors may only draw from the pool.
-- Env seeds are two contiguous, non-overlapping blocks: eval seeds (identical for every checkpoint)
-  and selection seeds (only for the rollouts that drive curation).
+- Env seeds are three contiguous, non-overlapping blocks: eval seeds (identical for every checkpoint,
+  the only ones reported), selection seeds (only for the rollouts that drive curation), and dev seeds
+  (only for tuning decisions such as the sampler and the step count).
 
 CLI:  uv run python -m dengine.splits --config configs/base.yaml [configs/experiment/x.yaml]
       -> runs/<exp>/split.json
@@ -29,6 +30,7 @@ class Split:
     pool: tuple[int, ...]
     eval_seeds: tuple[int, ...]
     selection_seeds: tuple[int, ...]
+    dev_seeds: tuple[int, ...]
 
     def to_json(self) -> dict:
         return {k: list(v) if isinstance(v, tuple) else v for k, v in asdict(self).items()}
@@ -46,19 +48,20 @@ def split_episodes(n_episodes: int, n_init: int, seed: int) -> tuple[tuple[int, 
     return tuple(sorted(int(i) for i in perm[:n_init])), tuple(sorted(int(i) for i in perm[n_init:]))
 
 
-def env_seed_lists(s: SeedsConfig) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """Return (eval_seeds, selection_seeds). Raises if the two blocks overlap."""
+def env_seed_lists(s: SeedsConfig) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
+    """Return (eval_seeds, selection_seeds, dev_seeds). Raises if any two blocks overlap."""
     ev = tuple(range(s.eval_start, s.eval_start + s.eval_n))
     sel = tuple(range(s.selection_start, s.selection_start + s.selection_n))
-    if set(ev) & set(sel):
-        raise ValueError("eval and selection seed ranges overlap")
-    return ev, sel
+    dev = tuple(range(s.dev_start, s.dev_start + s.dev_n))
+    if set(ev) & set(sel) or set(ev) & set(dev) or set(sel) & set(dev):
+        raise ValueError("eval, selection and dev seed ranges overlap")
+    return ev, sel, dev
 
 
 def make_split(cfg: ExperimentConfig, n_episodes: int) -> Split:
     init, pool = split_episodes(n_episodes, cfg.data.n_init, cfg.seed)
-    ev, sel = env_seed_lists(cfg.seeds)
-    return Split(cfg.seed, n_episodes, init, pool, ev, sel)
+    ev, sel, dev = env_seed_lists(cfg.seeds)
+    return Split(cfg.seed, n_episodes, init, pool, ev, sel, dev)
 
 
 def save_split(split: Split, path: str | Path) -> None:
@@ -87,7 +90,8 @@ def main():
     save_split(split, out)
     print(
         f"{out}: init={len(split.init)} pool={len(split.pool)} "
-        f"eval_seeds={len(split.eval_seeds)} selection_seeds={len(split.selection_seeds)}"
+        f"eval_seeds={len(split.eval_seeds)} selection_seeds={len(split.selection_seeds)} "
+        f"dev_seeds={len(split.dev_seeds)}"
     )
 
 

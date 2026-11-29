@@ -5,6 +5,7 @@ data:
 seeds:
   eval_n: 4
   selection_n: 4
+  dev_n: 4
 train:
   seeds: [0]
   steps: 20
