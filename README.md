@@ -39,3 +39,15 @@ Expect roughly 60-70% success (we measured 68% on seeds 1000-1049).
 
 On a fresh GPU machine: `make setup && bash scripts/time_gpu.sh`. It writes
 `runs/phase0/gpu_timing/summary.txt` with seconds per training step and per eval episode.
+
+## Phase 1 (baseline) commands
+
+```bash
+make smoke                                   # local end-to-end plumbing check (Mac/CPU)
+bash scripts/phase1_sampler_compare.sh cuda  # choose the sampler on dev seeds (pretrained checkpoint)
+bash scripts/phase1_pilot.sh                 # step-count pilot (approval needed on paid compute)
+
+# real baseline, 3 training seeds, then eval on the 300 eval seeds
+uv run python -m dengine.train --config configs/base.yaml --arm baseline
+uv run python -m dengine.eval  --config configs/base.yaml --arm baseline
+```

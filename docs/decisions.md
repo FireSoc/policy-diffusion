@@ -64,3 +64,33 @@ Optimiser (Adam 1e-4, betas 0.95/0.999, wd 1e-6, grad clip 10), cosine schedule 
 DDPM with 100 train timesteps, and MIN_MAX state/action normalisation already match.
 
 Step count may still be reduced for compute (identical across arms; needs approval, see feasibility §8).
+
+### D4. Our own batched rollout runner for all evaluation (Phase 1, 2026-11-28)
+
+**Decision:** `eval.py` uses `dengine/rollout/runner.py`, not `lerobot-eval`.
+
+**Why:** LeRobot 0.7's vector env drops `info["coverage"]` and `info["block_pose"]`, which Phase 2 needs, and
+`lerobot-eval` spends ~3.6× extra time on videos/bookkeeping (feasibility §8). The runner builds raw envs
+from LeRobot's `PushtEnvConfig` and uses LeRobot's own observation path, preprocessor, `select_action` and
+postprocessor, so policy behaviour is unchanged. Sanity check (pretrained, DDIM-10, seeds 1000–1049): 62% with
+our runner vs 56% with `lerobot-eval`, the same within noise. Success = gym-pusht's `is_success` (coverage
+> 0.95, terminates); checked to equal `max_coverage > 0.95` on every episode.
+
+**Reproducibility:** diffusion noise comes from torch's global RNG, seeded per eval call (`torch_seed=0`).
+Results are reproducible for a fixed (checkpoint, seeds, batch size, device). Changing the eval batch size
+changes the noise draws, so `eval.batch_size` is fixed in config and identical for all arms.
+
+### D5. A third, disjoint seed block for tuning ("dev seeds") (Phase 1, 2026-11-28)
+
+**Decision:** env seeds 300000+ (`seeds.dev_*`) are used only for tuning decisions: the sampler choice and
+the step-count pilot. Eval seeds (100000+) are only used for reported results, selection seeds (200000+)
+only for curation rollouts. All three blocks are unit-tested to be disjoint.
+
+**Why:** picking the sampler or the step count on the eval seeds would tune on the test set.
+
+### Observation: many failures are near misses (Phase 1, 2026-11-28)
+
+On the pretrained checkpoint (DDIM-10, 50 episodes), the 19 failures have median max coverage 0.935
+(IQR 0.918–0.947). Success therefore depends heavily on final precision. This likely explains why
+DDIM-10 kept mean max coverage but lost success, so the sampler comparison has to look at success, not
+coverage. It is also a first hint for the Phase 4 taxonomy (fine rotation/translation errors near the goal).

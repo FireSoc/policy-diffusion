@@ -1,0 +1,7 @@
+# Step-count pilot (feasibility §8): one baseline run to 200k steps, checkpoints every 25k,
+# each evaluated on dev seeds. Picks the step count used by every run of the real experiment.
+name: pilot
+train:
+  seeds: [0]
+  steps: 200000
+  save_freq: 25000
