@@ -235,3 +235,64 @@ rollout step t (after action t). Not shifted, because `targeted_state` only does
 over states, where the offset is irrelevant. All 206 episodes take ~6 s to compute (max fit residual
 1.5e-5 px) and are cached as parquet when `cache_dir` is given. Demo θ is in (−π, π]; rollout θ is
 unbounded, which `state_vector`'s sin/cos absorbs.
+
+### Selector interface and inputs (Phase 5, 2026-12-08)
+
+**Decision:** every selector (`dengine/select/{random,targeted_clip,targeted_state}.py`) exposes
+`select(pool_lengths, failures, pool_frames, budget, seed, cfg) -> Selection`. Inputs are plain numpy
+arrays, one row per frame: `FailureFrames(episode_id, t, cluster_id, embedding (N, D), state (N, 6))` and
+`PoolFrames(episode_id, t, embedding (M, D) | None, state (M, 6) | None)`. `pool_lengths` maps each pool
+episode id to its frame count and replaces the spec's `pool_ids`, because the log must report frames added.
+
+**Why:** keeps the selectors independent of FiftyOne, CLIP and the simulator, so Phases 3/4 can change how
+features are made without touching selection. Failure frames must carry both features, so both targeted
+arms vote with the same frames and get the same allocation. Pool features are optional, so the pool's
+CLIP and state rows need not be aligned (the orchestrator can pass two `PoolFrames`). Selectors reject
+pool frames from non-pool episodes, so the initial train set can never be selected.
+
+### Budget allocation: largest remainder with pinned minimums (Phase 5, 2026-12-08)
+
+**Decision:** B is split across failure clusters in proportion to failure-frame count, by largest
+remainder (Hamilton). Clusters with at least `select.min_cluster_size` frames (default 5) get at least 1:
+any whose quota is below 1 is pinned to 1 and the rest of B is re-apportioned over the others, repeating
+until stable. Smaller clusters and HDBSCAN noise (`cluster_id = -1`) get 0. If B is smaller than the
+number of eligible clusters, the B largest get 1 each. Ties: larger cluster first, then smaller id.
+
+**Why:** the allocation always sums exactly to B and is seed-independent. Pinning before rounding keeps the
+large clusters as close to proportional as possible (rounding first and then patching zeros takes
+seats from them arbitrarily).
+
+### kNN vote: cluster order, fallback and tie-breaking (Phase 5, 2026-12-08)
+
+**Decision:**
+- Each failure frame votes for its `select.k_neighbors` (default 10) nearest pool frames; an episode's
+  score is its hit count. Clusters pick in order of decreasing allocation (ties: smaller id), each
+  taking its top-scoring episodes not already chosen.
+- **Fallback:** if a cluster runs out of episodes with at least one hit, the leftover slots are filled
+  after all clusters have picked, from the remaining pool ranked by hits from *all* failure frames
+  (noise and small clusters included), then by zero-hit episodes. Every fallback pick is logged in
+  `fallback`, and each cluster logs its `shortfall`.
+- **Ties** between episodes with equal hits are broken by a seeded random permutation of the pool (not by
+  episode id, which would bias towards low ids). Neighbour ties are broken by pool row order after a
+  canonical sort by (episode, t), so results don't depend on how the caller ordered the frames.
+
+**Why:** the total is always exactly B and fully reproducible from (inputs, config, seed).
+
+### State-space normalisation for `targeted_state` (Phase 5, 2026-12-08)
+
+**Decision:** each of the 6 state dimensions `[agent_x, agent_y, block_x, block_y, sin θ, cos θ]` is
+z-scored with the mean and std of the **pool frames**, applied to both failure and pool frames; distance is
+Euclidean. The mean and std are written to the selection log (`params.norm_mean`, `params.norm_std`).
+
+**Why:** raw positions span 0–512 px while sin/cos span [−1, 1], so unnormalised distances would ignore
+the angle, which matters for the rotation failures seen in Phase 1. The pool is the fixed set being
+searched; failure-frame statistics are a skewed sample that would change with every baseline. Known
+trade-off: z-scoring sin and cos separately weights angle as two dimensions, slightly unevenly around the
+circle.
+
+### Frame-budget check and selection logs (Phase 5, 2026-12-08)
+
+**Decision:** each selection log (`runs/<exp>/selections/<arm>.json`) records `frames_added`.
+`selection.frame_imbalance(frames_by_arm, select.frame_tolerance)` returns every pair of arms whose added
+frame counts differ by more than 15% relative to the smaller one; Phase 6 should record any flagged pair
+here. `selection.jaccard` measures the overlap between the two targeted arms' picks.
