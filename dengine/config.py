@@ -79,18 +79,6 @@ class AnalysisConfig:
 
 
 @dataclass(frozen=True)
-class SelectConfig:
-    k_neighbors: int = 10  # pool frames each failure frame votes for
-    min_cluster_size: int = 5  # failure frames a cluster needs to be guaranteed >= 1 demo
-    frame_tolerance: float = 0.15  # flag arms whose added frame counts differ by more than this
-
-
-@dataclass(frozen=True)
-class PathsConfig:
-    runs_dir: str = "runs"
-
-
-@dataclass(frozen=True)
 class HeuristicsConfig:
     """Failure-type thresholds (dengine/analysis/heuristics.py, docs/taxonomy.md).
 
@@ -109,6 +97,18 @@ class HeuristicsConfig:
     stall_window: int = 20  # consecutive steps (2 s at 10 Hz) ...
     stall_action_std_px: float = 5.0  # ... with action spread below this ...
     stall_block_motion_px: float = 2.0  # ... and block (fastest corner) path length below this -> stall
+
+
+@dataclass(frozen=True)
+class SelectConfig:
+    k_neighbors: int = 10  # pool frames each failure frame votes for
+    min_cluster_size: int = 5  # failure frames a cluster needs to be guaranteed >= 1 demo
+    frame_tolerance: float = 0.15  # flag arms whose added frame counts differ by more than this
+
+
+@dataclass(frozen=True)
+class PathsConfig:
+    runs_dir: str = "runs"
 
 
 @dataclass(frozen=True)
