@@ -95,7 +95,7 @@ On the pretrained checkpoint (DDIM-10, 50 episodes), the 19 failures have median
 DDIM-10 kept mean max coverage but lost success, so the sampler comparison has to look at success, not
 coverage. It is also a first hint for the Phase 4 taxonomy (fine rotation/translation errors near the goal).
 
-### Rollout logger: frames, sampler and re-run rules (Phase 2, 2026-12-08)
+### D6. Rollout logger: frames, sampler and re-run rules (Phase 2, 2026-12-08)
 
 **Decisions:**
 - **Frames saved:** every `rollout.frame_every` = 10th step (1 s at 10 Hz), every `rollout.tail_every` = 4th
