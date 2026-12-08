@@ -35,3 +35,7 @@ eval:
 
 paths:
   runs_dir: runs
+
+rollout:                     # rollout logger (Phase 2); uses eval.batch_size and the eval sampler
+  frame_every: 10            # save frame t when t % frame_every == 0 (1 s at 10 Hz)
+  tail_every: 4              # and every 4th frame from t_max_coverage to the end (policy replans every 8)
