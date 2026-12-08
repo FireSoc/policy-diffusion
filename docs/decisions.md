@@ -118,7 +118,7 @@ coverage. It is also a first hint for the Phase 4 taxonomy (fine rotation/transl
 **Why:** Phase 3–5 read these files, and the selection rollouts must describe the same policy behaviour
 that eval measures.
 
-### CLIP variant: open_clip ViT-B/32 (OpenAI weights) via the FiftyOne zoo (Phase 3, 2026-12-08)
+### D7. CLIP variant: open_clip ViT-B/32 (OpenAI weights) via the FiftyOne zoo (Phase 3, 2026-12-08)
 
 **Decision:** embeddings come from the FiftyOne zoo model `open-clip-torch` with `clip_model: ViT-B-32`,
 `clip_pretrained: openai` (`analysis.*` in config). The variant is part of the cache path
@@ -136,7 +136,7 @@ Phase 5 selectors should also use cosine similarity (normalise, then dot product
 **Device:** MPS and CPU give slightly different floats for the same image. The cache does not record the
 device, so an experiment should embed everything on one device (in practice: the machine that runs Phase 3).
 
-### Pool frames are extracted to PNGs, one dir per demo (Phase 3, 2026-12-08)
+### D8. Pool frames are extracted to PNGs, one dir per demo (Phase 3, 2026-12-08)
 
 **Decision:** `runs/<exp>/pool_frames/<episode_id:03d>/<t:04d>.png`, where `episode_id` is the original
 `lerobot/pusht` episode index and `t` its `frame_index`. It mirrors the rollout layout
@@ -148,7 +148,7 @@ exactly what the policy trains on. Pool frames therefore carry the dataset's vid
 rollout frames are rendered directly by the sim (D1 measured the difference: 0.59/255 mean abs error); this
 is small, but it is a systematic domain gap between the two sides of the kNN search.
 
-### Frame keys, not FiftyOne ids, identify frames; FiftyOne is a view of the files (Phase 3, 2026-12-08)
+### D9. Frame keys, not FiftyOne ids, identify frames; FiftyOne is a view of the files (Phase 3, 2026-12-08)
 
 **Decision:** every frame is identified by its path relative to the experiment dir (`frame_key`, e.g.
 `pool_frames/017/0005.png`). Embedding caches, the cluster table and the FiftyOne samples all carry it.
@@ -164,7 +164,7 @@ The plain files are the contract for downstream code; FiftyOne is for humans.
   name overwrite each other's datasets (and the samples point at one worktree's files). Use distinct
   experiment names when ingesting from parallel checkouts.
 
-### Failure clustering inputs and output (Phase 3, 2026-12-08)
+### D10. Failure clustering inputs and output (Phase 3, 2026-12-08)
 
 **Decision:**
 - **Input:** the failure frames (failed episode, `t >= t_max_coverage`) of one rollout set, by default the
