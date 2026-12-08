@@ -94,3 +94,26 @@ On the pretrained checkpoint (DDIM-10, 50 episodes), the 19 failures have median
 (IQR 0.918–0.947). Success therefore depends heavily on final precision. This likely explains why
 DDIM-10 kept mean max coverage but lost success, so the sampler comparison has to look at success, not
 coverage. It is also a first hint for the Phase 4 taxonomy (fine rotation/translation errors near the goal).
+
+### Rollout logger: frames, sampler and re-run rules (Phase 2, 2026-12-08)
+
+**Decisions:**
+- **Frames saved:** every `rollout.frame_every` = 10th step (1 s at 10 Hz), every `rollout.tail_every` = 4th
+  step from `t_max_coverage` to the end, and always the last step. Every step is still in `steps.parquet`;
+  only the PNGs are subsampled. The last frame is an addition to the CLAUDE.md spec: it shows where a
+  failed episode ended up, which `push_away` and `stall` need, and costs one PNG.
+- **Same sampler, batch size and torch seed as eval.** The logger loads the checkpoint through
+  `eval.load_actor` and steps with `eval.batch_size`, so on the same seeds it produces exactly the episodes
+  `eval.py` reports (verified: feasibility §9). Episode rows are built from the runner's `EpisodeResult`,
+  not recomputed from the step rows.
+- **Privileged state comes from `info`** (`pos_agent`, `block_pose`, `coverage`), with the policy still on
+  `pixels_agent_pos`; no second `obs_type` (feasibility §5).
+- **Re-runs:** `rollouts/<run_id>/<seed_set>/` has room for one version only, so a re-run with identical
+  inputs (checkpoint, seeds, sampler, batch size, device, torch seed, frame settings; stored in `meta.json`)
+  is skipped, and one with different inputs raises instead of overwriting. `episodes.parquet` is written
+  last and marks completion. Each episode's frame dir is cleared before its frames are written.
+- **Seed-set guard:** the logger refuses env seeds outside the named seed block, so dev seeds cannot be
+  logged as `selection` or `eval`.
+
+**Why:** Phase 3–5 read these files, and the selection rollouts must describe the same policy behaviour
+that eval measures.
