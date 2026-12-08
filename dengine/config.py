@@ -95,7 +95,8 @@ class HeuristicsConfig:
     timeout_low_max_coverage: float = 0.5  # max coverage below this -> timeout_low
     push_away_drop: float = 0.2  # max - final coverage above this -> push_away
     rotation_min_deg: float = 1.0  # angle error at the peak above this ...
-    position_near_px: float = 30.0  # ... with position error at most this -> rotation_error
+    position_near_px: float = 30.0  # ... with position error at most this -> rotation / wrong_orientation
+    wrong_orientation_min_deg: float = 45.0  # angle error above this (position near) -> wrong_orientation
     translation_min_px: float = 1.0  # position error (block CoG) at the peak above this ...
     angle_near_deg: float = 10.0  # ... with angle error at most this -> translation_error
     stall_window: int = 20  # consecutive steps (2 s at 10 Hz) ...

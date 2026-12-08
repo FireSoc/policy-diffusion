@@ -8,8 +8,11 @@ Types (thresholds in `HeuristicsConfig`, docs/taxonomy.md):
 
 - `timeout_low`: max coverage stayed below `timeout_low_max_coverage`; the policy never got close.
 - `push_away`: the episode ended more than `push_away_drop` coverage below its peak.
-- `rotation_error`: at the peak, the angle is off by more than `rotation_min_deg` while the position is
-  within `position_near_px`.
+- `wrong_orientation`: at the peak, the block is on the target area (position within `position_near_px`)
+  but rotated more than `wrong_orientation_min_deg`: a local optimum where a badly rotated T still covers
+  ~0.67 of the target and the policy settles.
+- `rotation_error`: at the peak, the angle is off by more than `rotation_min_deg` but at most
+  `wrong_orientation_min_deg`, while the position is within `position_near_px` (a fine rotation miss).
 - `translation_error`: at the peak, the position is off by more than `translation_min_px` while the angle is
   within `angle_near_deg`.
 - `stall`: some window of `stall_window` consecutive steps with little action variation and little block
@@ -20,11 +23,12 @@ pure rotation is not counted as translation), angle wrapped to [-180°, 180°).
 
 Primary type precedence (first that fires wins):
 
-    timeout_low > push_away > rotation_error / translation_error > stall > unclassified
+    timeout_low > push_away > wrong_orientation > rotation_error / translation_error > stall > unclassified
 
 Why this order: `timeout_low` makes the pose error at the peak meaningless (the block was never near the
 goal). `push_away` is a distinct behaviour that dominates the failure frames (t* to the end), which are
-what curation targets. Rotation and translation describe *what* was wrong with the best attempt, which is
+what curation targets. `wrong_orientation` excludes `rotation_error` and `translation_error` by
+construction (its angle error is far above `angle_near_deg`). Rotation and translation describe *what* was wrong with the best attempt, which is
 more actionable for picking demos than the fact that the policy also stalled. When both rotation and
 translation fire, the larger error relative to its own minimum wins (with 1° and 1 px minimums, each costs
 roughly the same coverage: ~0.02 per degree, ~0.025 per px; see docs/taxonomy.md). `unclassified` means no
@@ -39,7 +43,14 @@ import pandas as pd
 from dengine.config import HeuristicsConfig
 from dengine.data.geometry import TEE_LOCAL_CORNERS, local_to_world, pose_error
 
-FAILURE_TYPES = ("timeout_low", "push_away", "rotation_error", "translation_error", "stall")
+FAILURE_TYPES = (
+    "timeout_low",
+    "push_away",
+    "wrong_orientation",
+    "rotation_error",
+    "translation_error",
+    "stall",
+)
 UNCLASSIFIED = "unclassified"
 
 FEATURE_COLUMNS = [
@@ -101,10 +112,13 @@ def episode_features(episode: pd.Series, steps: pd.DataFrame, cfg: HeuristicsCon
 
 def fired_types(f: dict[str, float], cfg: HeuristicsConfig) -> list[str]:
     """Every type whose rule holds for features `f`, in `FAILURE_TYPES` (precedence) order."""
+    on_target = f["pos_err_px"] <= cfg.position_near_px
     rules = {
         "timeout_low": f["max_coverage"] < cfg.timeout_low_max_coverage,
         "push_away": f["coverage_drop"] > cfg.push_away_drop,
-        "rotation_error": f["ang_err_deg"] > cfg.rotation_min_deg and f["pos_err_px"] <= cfg.position_near_px,
+        "wrong_orientation": on_target and f["ang_err_deg"] > cfg.wrong_orientation_min_deg,
+        "rotation_error": on_target
+        and cfg.rotation_min_deg < f["ang_err_deg"] <= cfg.wrong_orientation_min_deg,
         "translation_error": f["pos_err_px"] > cfg.translation_min_px
         and f["ang_err_deg"] <= cfg.angle_near_deg,
         "stall": f["longest_stall"] > 0,

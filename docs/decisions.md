@@ -185,8 +185,8 @@ The plain files are the contract for downstream code; FiftyOne is for humans.
 **Decision:** `dengine/analysis/heuristics.py` types each failed episode from the rollout state tables.
 Pose error is measured against gym-pusht's fixed goal `[256, 256, π/4]` (verified against
 `info["goal_pose"]` in a slow test), position at the block's centre of gravity, angle wrapped to
-[−180°, 180°). Primary type precedence: `timeout_low` > `push_away` > `rotation_error` /
-`translation_error` > `stall`, with `unclassified` when no rule holds. Rotation vs translation, when both
+[−180°, 180°). Primary type precedence: `timeout_low` > `push_away` > `wrong_orientation` >
+`rotation_error` / `translation_error` > `stall`, with `unclassified` when no rule holds. Rotation vs translation, when both
 hold, goes to the larger error relative to its minimum.
 
 **Why:** measuring at the CoG keeps a pure rotation from looking like translation (the body origin is 45 px
@@ -201,6 +201,19 @@ Two changed after looking at that rollout: `position_near_px` 10 → 30 (a wrong
 at ~110–120° with the CoG up to ~27 px off) and `push_away_drop` 0.1 → 0.2 (separates dithering from
 clear regressions). They must be re-set from the baseline's own selection rollouts and checked against the
 hand labels (target ≥ ~70% primary accuracy) before any reported number uses them.
+
+### `wrong_orientation` is its own failure type, split from `rotation_error` at 45° (Phase 4, 2026-12-08)
+
+**Decision:** a sixth type, `wrong_orientation`: at the peak the block is on the target area (CoG within
+`position_near_px`) but its angle error exceeds `wrong_orientation_min_deg` (45°). `rotation_error` now
+covers 1°–45°, so the two never both fire. Precedence: after `push_away`, before rotation/translation.
+Extends the CLAUDE.md taxonomy, which says to refine it after inspecting rollouts.
+
+**Why:** on the pretrained checkpoint's dev-seed rollout, 9/45 failures settle with the T rotated
+85–120° (a ~110–120° T still covers ~0.67 of the target), while near misses are ≤ 4.5° off. These are a
+different failure, needing different demos (large re-orientation) than a fine rotation miss, and
+lumping them together would blur the per-type success rates the experiment reports. 45° sits in the
+middle of the empty gap; like the other thresholds it is provisional.
 
 ### Cluster–type agreement is computed per failure frame by default (Phase 4, 2026-12-08)
 

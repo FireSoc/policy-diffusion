@@ -31,6 +31,10 @@ def _planted():
     still = np.full((N, 2), 200.0)
     return {
         "rotation_error": make_episode(1, _ramp_then_hold(0.88, 0.87), _static(pose_near_goal(0, 0, 6))),
+        # The observed local optimum: T on the target area, rotated ~115°, coverage ~0.67.
+        "wrong_orientation": make_episode(
+            7, _ramp_then_hold(0.68, 0.67), _static(pose_near_goal(10, 5, 115))
+        ),
         "translation_error": make_episode(2, _ramp_then_hold(0.88, 0.87), _static(pose_near_goal(4, -3, 0))),
         "stall": make_episode(3, [0.55] * N, _static(pose_near_goal(60, 40, 45)), actions=still),
         "push_away": make_episode(4, _ramp_then_hold(0.9, 0.6), _static(pose_near_goal(2, 0, 3))),
@@ -119,6 +123,10 @@ def _features(**kw):
         ),
         (_features(ang_err_deg=5.0, pos_err_px=CFG.position_near_px + 1e-6), ["translation_error"]),
         (_features(pos_err_px=5.0, ang_err_deg=CFG.angle_near_deg + 1e-6), ["rotation_error"]),
+        # rotation_error ends (inclusive) where wrong_orientation starts; never both.
+        (_features(ang_err_deg=CFG.wrong_orientation_min_deg), ["rotation_error"]),
+        (_features(ang_err_deg=CFG.wrong_orientation_min_deg + 1e-6), ["wrong_orientation"]),
+        (_features(ang_err_deg=170.0, pos_err_px=CFG.position_near_px + 1e-6), []),
         # Both errors large: neither geometric rule applies.
         (_features(pos_err_px=50.0, ang_err_deg=40.0), []),
         (_features(longest_stall=CFG.stall_window), ["stall"]),

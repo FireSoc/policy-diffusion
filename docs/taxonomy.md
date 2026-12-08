@@ -39,7 +39,8 @@ by precedence. "At the peak" means at step `t_max_coverage`.
 |---|---|---|
 | `timeout_low` | max coverage < `timeout_low_max_coverage` | 0.5 |
 | `push_away` | max − final coverage > `push_away_drop` | 0.2 |
-| `rotation_error` | at the peak: angle error > `rotation_min_deg` and position error ≤ `position_near_px` | 1°, 30 px |
+| `wrong_orientation` | at the peak: position error ≤ `position_near_px` and angle error > `wrong_orientation_min_deg` | 30 px, 45° |
+| `rotation_error` | at the peak: position error ≤ `position_near_px` and `rotation_min_deg` < angle error ≤ `wrong_orientation_min_deg` | 30 px, 1°–45° |
 | `translation_error` | at the peak: position error > `translation_min_px` and angle error ≤ `angle_near_deg` | 1 px, 10° |
 | `stall` | some `stall_window` consecutive steps with action spread < `stall_action_std_px` and block motion < `stall_block_motion_px` | 20 steps, 5 px, 2 px |
 | `unclassified` | no rule holds (reported, not forced into a type) | |
@@ -48,7 +49,8 @@ Action spread is the root of the summed per-axis variance of the action over the
 is the path length of the block's fastest-moving corner over the window (px), so it captures rotation in
 place as well as translation.
 
-**Primary type precedence:** `timeout_low` > `push_away` > `rotation_error` / `translation_error` > `stall`
+**Primary type precedence:** `timeout_low` > `push_away` > `wrong_orientation` > `rotation_error` /
+`translation_error` > `stall`
 > `unclassified`. When both rotation and translation hold, the larger of `ang_err / rotation_min_deg` and
 `pos_err / translation_min_px` wins (rotation on an exact tie). Rationale in `docs/decisions.md`.
 
@@ -69,8 +71,9 @@ What the data showed, and the threshold it set:
 - **A wrong-orientation local optimum.** 9/45 failures peak with the block rotated 85–120° from the goal.
   Rotated ~110–120°, the T can still reach 0.66–0.69 coverage (best over CoG offsets up to 40 px), and the
   policy settles there with the CoG 1–39 px (8 of 9 within 27 px) from the goal's. `position_near_px` was raised from 10 to
-  **30 px** so these count as `rotation_error` (block on the target area, wrong orientation) rather than
-  `unclassified`.
+  **30 px** so these count as on the target area rather than `unclassified`. They are a distinct mode worth
+  targeting, so they get their own type, `wrong_orientation`, split from `rotation_error` at **45°**: the
+  middle of the empty gap between near misses (≤ 4.5°) and this optimum (≥ 85°).
 - **Push-away drops have no clean gap.** Drops of 0.10–0.16 are near misses that dithered off
   (e.g. 0.94 → 0.81), while ≥ 0.21 are clear regressions (to 0.30–0.80, or 0 in one case). The largest gap
   in the upper range is 0.159 → 0.214, so `push_away_drop` was raised from 0.1 to **0.2**.
@@ -79,8 +82,11 @@ What the data showed, and the threshold it set:
   action spread does: its per-episode minimum over windows has quartiles 4.3 / 7.3 / 13.1 px. At 5 px,
   13/45 failures stall, all as a secondary type.
 
-Resulting distribution (primary): translation_error 19, rotation_error 16, push_away 8, timeout_low 2,
-stall 0, unclassified 0. Secondary: rotation_error 20, translation_error 14, stall 13.
+Resulting distribution (primary), measured before `wrong_orientation` existed: translation_error 19,
+rotation_error 16, push_away 8, timeout_low 2, stall 0, unclassified 0. Secondary: rotation_error 20,
+translation_error 14, stall 13. Up to 8 of those 16 `rotation_error` episodes (the 85–120° cases within
+30 px) now classify as `wrong_orientation`; not re-measured, since the thresholds are re-set from the
+baseline anyway.
 
 ## Examples
 
