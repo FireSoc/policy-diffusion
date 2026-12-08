@@ -180,7 +180,7 @@ The plain files are the contract for downstream code; FiftyOne is for humans.
   frame_key, cluster_id`, one row per clustered frame) plus `failure_clusters.json` (parameters, per-cluster
   frame and episode counts).
 
-### Failure-type heuristics: error measure, precedence, provisional thresholds (Phase 4, 2026-12-08)
+### D11. Failure-type heuristics: error measure, precedence, provisional thresholds (Phase 4, 2026-12-08)
 
 **Decision:** `dengine/analysis/heuristics.py` types each failed episode from the rollout state tables.
 Pose error is measured against gym-pusht's fixed goal `[256, 256, π/4]` (verified against
@@ -202,7 +202,7 @@ at ~110–120° with the CoG up to ~27 px off) and `push_away_drop` 0.1 → 0.2 
 clear regressions). They must be re-set from the baseline's own selection rollouts and checked against the
 hand labels (target ≥ ~70% primary accuracy) before any reported number uses them.
 
-### `wrong_orientation` is its own failure type, split from `rotation_error` at 45° (Phase 4, 2026-12-08)
+### D12. `wrong_orientation` is its own failure type, split from `rotation_error` at 45° (Phase 4, 2026-12-08)
 
 **Decision:** a sixth type, `wrong_orientation`: at the peak the block is on the target area (CoG within
 `position_near_px`) but its angle error exceeds `wrong_orientation_min_deg` (45°). `rotation_error` now
@@ -215,7 +215,7 @@ different failure, needing different demos (large re-orientation) than a fine ro
 lumping them together would blur the per-type success rates the experiment reports. 45° sits in the
 middle of the empty gap; like the other thresholds it is provisional.
 
-### Cluster–type agreement is computed per failure frame by default (Phase 4, 2026-12-08)
+### D13. Cluster–type agreement is computed per failure frame by default (Phase 4, 2026-12-08)
 
 **Decision:** `agreement.cluster_type_agreement` gives each CLIP-clustered failure frame its episode's
 primary heuristic type and computes the contingency table and adjusted Rand index over frames.
@@ -226,7 +226,7 @@ HDBSCAN noise (−1) counts as a cluster unless filtered by the caller.
 episode should weigh in proportion to its frames. ARI is computed from the contingency table in our own
 code (tested against scikit-learn) so the core package does not need the curation extra.
 
-### Demo states: frame t is pre-action, rollout step t is post-action (Phase 4, 2026-12-08)
+### D14. Demo states: frame t is pre-action, rollout step t is post-action (Phase 4, 2026-12-08)
 
 **Decision:** `dengine/data/demo_state.py` returns, per lerobot/pusht frame, `agent_pos` from
 `observation.state` and `block_pose` from a Kabsch fit to `pusht_keypoints` (D1), keyed by
