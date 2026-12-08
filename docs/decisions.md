@@ -236,7 +236,7 @@ over states, where the offset is irrelevant. All 206 episodes take ~6 s to compu
 1.5e-5 px) and are cached as parquet when `cache_dir` is given. Demo θ is in (−π, π]; rollout θ is
 unbounded, which `state_vector`'s sin/cos absorbs.
 
-### Selector interface and inputs (Phase 5, 2026-12-08)
+### D15. Selector interface and inputs (Phase 5, 2026-12-08)
 
 **Decision:** every selector (`dengine/select/{random,targeted_clip,targeted_state}.py`) exposes
 `select(pool_lengths, failures, pool_frames, budget, seed, cfg) -> Selection`. Inputs are plain numpy
@@ -250,7 +250,7 @@ arms vote with the same frames and get the same allocation. Pool features are op
 CLIP and state rows need not be aligned (the orchestrator can pass two `PoolFrames`). Selectors reject
 pool frames from non-pool episodes, so the initial train set can never be selected.
 
-### Budget allocation: largest remainder with pinned minimums (Phase 5, 2026-12-08)
+### D16. Budget allocation: largest remainder with pinned minimums (Phase 5, 2026-12-08)
 
 **Decision:** B is split across failure clusters in proportion to failure-frame count, by largest
 remainder (Hamilton). Clusters with at least `select.min_cluster_size` frames (default 5) get at least 1:
@@ -262,7 +262,7 @@ number of eligible clusters, the B largest get 1 each. Ties: larger cluster firs
 large clusters as close to proportional as possible (rounding first and then patching zeros takes
 seats from them arbitrarily).
 
-### kNN vote: cluster order, fallback and tie-breaking (Phase 5, 2026-12-08)
+### D17. kNN vote: cluster order, fallback and tie-breaking (Phase 5, 2026-12-08)
 
 **Decision:**
 - Each failure frame votes for its `select.k_neighbors` (default 10) nearest pool frames; an episode's
@@ -283,7 +283,7 @@ cluster could take the demo a 1-slot cluster ranked first, leaving that failure 
 Smallest-first within a round resolves contested demos in favour of the cluster that can least afford to
 lose one (user decision, 2026-12-08).
 
-### State-space normalisation for `targeted_state` (Phase 5, 2026-12-08)
+### D18. State-space normalisation for `targeted_state` (Phase 5, 2026-12-08)
 
 **Decision:** each of the 6 state dimensions `[agent_x, agent_y, block_x, block_y, sin θ, cos θ]` is
 z-scored with the mean and std of the **pool frames**, applied to both failure and pool frames; distance is
@@ -295,9 +295,27 @@ searched; failure-frame statistics are a skewed sample that would change with ev
 trade-off: z-scoring sin and cos separately weights angle as two dimensions, slightly unevenly around the
 circle.
 
-### Frame-budget check and selection logs (Phase 5, 2026-12-08)
+### D19. Frame-budget check and selection logs (Phase 5, 2026-12-08)
 
 **Decision:** each selection log (`runs/<exp>/selections/<arm>.json`) records `frames_added`.
 `selection.frame_imbalance(frames_by_arm, select.frame_tolerance)` returns every pair of arms whose added
 frame counts differ by more than 15% relative to the smaller one; Phase 6 should record any flagged pair
 here. `selection.jaccard` measures the overlap between the two targeted arms' picks.
+
+### D20. Untuned curation defaults are kept until the real baseline exists (Phase 5, 2026-12-08)
+
+**Decision:** keep these defaults as placeholders. Don't tune them on the pretrained checkpoint:
+
+| Setting | Default | Re-set from |
+|---|---|---|
+| `rollout.frame_every` / `rollout.tail_every` | 10 / 4 steps | failure-frame counts per cluster in the baseline's selection rollouts |
+| `analysis.n_clusters` | 6 | the baseline's failure frames (cluster inspection in the App, agreement with heuristic types) |
+| `select.k_neighbors` | 10 | the baseline's pool hit distribution (enough distinct hit episodes per cluster, little fallback) |
+| `select.min_cluster_size` | 5 frames | the baseline's cluster sizes |
+| `select.frame_tolerance` | 0.15 | fixed by CLAUDE.md (~15%) |
+
+The `heuristics:` thresholds are provisional on the same terms (D11).
+
+**Why:** the pretrained checkpoint was trained on every demo, so its failures are not the baseline's.
+Tuning on it would fit the curation to the wrong policy. Every value is re-set once, from the
+baseline's *selection* rollouts (never the eval seeds), before any arm is selected, and logged here.
