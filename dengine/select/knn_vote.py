@@ -5,8 +5,11 @@ The two arms differ only in the feature space and the similarity function; every
 1. Each failure frame finds its k most similar pool frames. Each such neighbour is one "hit" for the
    pool episode it belongs to.
 2. The budget is split across failure clusters (`allocation.allocate_budget`), identically for both arms.
-3. Clusters pick in order of decreasing allocation (ties: smaller cluster id). Each takes its
-   top-scoring episodes by hit count, skipping episodes an earlier cluster already took.
+3. Clusters pick round-robin, one episode per cluster per round, each taking its best-scoring episode
+   (by hit count) not yet taken, until it has its allocation or runs out of hit episodes. Within a
+   round, clusters with the *smallest* allocation go first (ties: smaller cluster id): when two
+   clusters want the same episode, the one with fewer slots gets it, since a large cluster can absorb
+   losing one top pick and a 1-slot cluster cannot.
 4. Fallback: if a cluster runs out of episodes with at least one hit, the leftover slots are filled
    after all clusters have picked, from the remaining pool ranked by hits from *all* failure frames
    (including noise and too-small clusters). Episodes with zero hits come last. So the total is always
@@ -77,25 +80,22 @@ def knn_vote_select(
     def ranked(hits: Counter) -> list[int]:
         return sorted(hits, key=lambda e: (-hits[e], tie_rank[e]))
 
-    chosen: list[int] = []
-    cluster_logs = []
-    for c in sorted(allocation, key=lambda c: (-allocation[c], c)):
-        in_cluster = clusters == c
-        hits = Counter(hit_episodes[in_cluster].ravel().tolist())
-        taken = set(chosen)
-        picks = [e for e in ranked(hits) if e not in taken][: allocation[c]]
-        chosen += picks
-        cluster_logs.append(
-            {
-                "cluster_id": c,
-                "n_failure_frames": cluster_sizes[c],
-                "n_failure_episodes": len(set(np.asarray(failures.episode_id)[in_cluster].tolist())),
-                "allocation": allocation[c],
-                "chosen": picks,
-                "shortfall": allocation[c] - len(picks),
-                "scores": {str(e): hits[e] for e in ranked(hits)},  # pool episode -> hits, best first
-            }
-        )
+    cluster_hits = {c: Counter(hit_episodes[clusters == c].ravel().tolist()) for c in allocation}
+    order = round_robin({c: ranked(h) for c, h in cluster_hits.items()}, allocation)
+    chosen = [e for _, e in order]
+    picks = {c: [e for c2, e in order if c2 == c] for c in sorted(allocation)}
+    cluster_logs = [
+        {
+            "cluster_id": c,
+            "n_failure_frames": cluster_sizes[c],
+            "n_failure_episodes": len(set(np.asarray(failures.episode_id)[clusters == c].tolist())),
+            "allocation": allocation[c],
+            "chosen": picks[c],
+            "shortfall": allocation[c] - len(picks[c]),
+            "scores": {str(e): cluster_hits[c][e] for e in ranked(cluster_hits[c])},  # best first
+        }
+        for c in picks
+    ]
 
     all_hits = Counter(hit_episodes.ravel().tolist())
     taken = set(chosen)
@@ -117,6 +117,34 @@ def knn_vote_select(
         "params": {"k_neighbors": k, "min_cluster_size": min_cluster_size, **params},
     }
     return Selection(arm, tuple(chosen), log)
+
+
+def round_robin(rankings: Mapping[int, list[int]], allocation: Mapping[int, int]) -> list[tuple[int, int]]:
+    """Distinct picks, one per cluster per round, smallest allocation first in each round.
+
+    `rankings[c]` is cluster c's candidate episodes, best first. A cluster stops when it has its
+    allocation or has no untaken candidates left (its shortfall goes to the fallback). Returns
+    (cluster, episode) pairs in the order they were picked.
+    """
+    turn_order = sorted(allocation, key=lambda c: (allocation[c], c))
+    candidates = {c: iter(rankings.get(c, [])) for c in turn_order}
+    remaining = dict(allocation)
+    taken: set[int] = set()
+    order: list[tuple[int, int]] = []
+    active = [c for c in turn_order if remaining[c] > 0]
+    while active:
+        still_active = []
+        for c in active:
+            pick = next((e for e in candidates[c] if e not in taken), None)
+            if pick is None:
+                continue  # out of candidates: this cluster stops, with a shortfall
+            order.append((c, pick))
+            taken.add(pick)
+            remaining[c] -= 1
+            if remaining[c] > 0:
+                still_active.append(c)
+        active = still_active
+    return order
 
 
 def _check_inputs(

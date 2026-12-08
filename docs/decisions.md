@@ -266,8 +266,9 @@ seats from them arbitrarily).
 
 **Decision:**
 - Each failure frame votes for its `select.k_neighbors` (default 10) nearest pool frames; an episode's
-  score is its hit count. Clusters pick in order of decreasing allocation (ties: smaller id), each
-  taking its top-scoring episodes not already chosen.
+  score is its hit count. Clusters pick **round-robin**: one episode per cluster per round, each taking
+  its best-scoring episode not yet chosen. Within a round the cluster with the smallest allocation goes
+  first (ties: smaller id).
 - **Fallback:** if a cluster runs out of episodes with at least one hit, the leftover slots are filled
   after all clusters have picked, from the remaining pool ranked by hits from *all* failure frames
   (noise and small clusters included), then by zero-hit episodes. Every fallback pick is logged in
@@ -276,7 +277,11 @@ seats from them arbitrarily).
   episode id, which would bias towards low ids). Neighbour ties are broken by pool row order after a
   canonical sort by (episode, t), so results don't depend on how the caller ordered the frames.
 
-**Why:** the total is always exactly B and fully reproducible from (inputs, config, seed).
+**Why:** the total is always exactly B and fully reproducible from (inputs, config, seed). Round-robin
+instead of each cluster filling its whole allocation in turn: with greedy largest-first picking, a large
+cluster could take the demo a 1-slot cluster ranked first, leaving that failure mode with a worse demo.
+Smallest-first within a round resolves contested demos in favour of the cluster that can least afford to
+lose one (user decision, 2026-12-08).
 
 ### State-space normalisation for `targeted_state` (Phase 5, 2026-12-08)
 
