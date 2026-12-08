@@ -1,6 +1,6 @@
 """PushT T-block geometry, in the pose convention of `schema.py` (pymunk body origin + angle).
 
-The constants are copied from gym-pusht 0.1.x (`PushTEnv.add_tee` with scale 30, and `_setup`) so analysis
+The constants are copied from gym-pusht 0.1.8 (`PushTEnv.add_tee` with scale 30, and `_setup`) so analysis
 code does not need the simulator. `tests/test_geometry.py::test_constants_match_gym_pusht` (slow) checks
 them against the installed env.
 """
