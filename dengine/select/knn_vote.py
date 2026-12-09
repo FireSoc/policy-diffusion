@@ -63,9 +63,9 @@ def knn_vote_select(
 
     # Sort pool rows by (episode, t) so neighbour ties, broken by row order, don't depend on how the
     # caller ordered the frames. np.lexsort sorts by the last key first.
-    order = np.lexsort((pool_frames.t, pool_frames.episode_id))
-    pool_features = np.asarray(pool_features)[order]
-    pool_episode = np.asarray(pool_frames.episode_id)[order].astype(int)  # (M,)
+    row_order = np.lexsort((pool_frames.t, pool_frames.episode_id))
+    pool_features = np.asarray(pool_features)[row_order]
+    pool_episode = np.asarray(pool_frames.episode_id)[row_order].astype(int)  # (M,)
 
     neighbours = _nearest(np.asarray(failure_features), pool_features, k, similarity)  # (N, k) row ids
     hit_episodes = pool_episode[neighbours]  # (N, k): the pool episode of each neighbour
@@ -81,9 +81,9 @@ def knn_vote_select(
         return sorted(hits, key=lambda e: (-hits[e], tie_rank[e]))
 
     cluster_hits = {c: Counter(hit_episodes[clusters == c].ravel().tolist()) for c in allocation}
-    order = round_robin({c: ranked(h) for c, h in cluster_hits.items()}, allocation)
-    chosen = [e for _, e in order]
-    picks = {c: [e for c2, e in order if c2 == c] for c in sorted(allocation)}
+    picks_in_order = round_robin({c: ranked(h) for c, h in cluster_hits.items()}, allocation)
+    chosen = [e for _, e in picks_in_order]
+    picks = {c: [e for c2, e in picks_in_order if c2 == c] for c in sorted(allocation)}
     cluster_logs = [
         {
             "cluster_id": c,
