@@ -79,11 +79,6 @@ class AnalysisConfig:
 
 
 @dataclass(frozen=True)
-class PathsConfig:
-    runs_dir: str = "runs"
-
-
-@dataclass(frozen=True)
 class HeuristicsConfig:
     """Failure-type thresholds (dengine/analysis/heuristics.py, docs/taxonomy.md).
 
@@ -105,6 +100,18 @@ class HeuristicsConfig:
 
 
 @dataclass(frozen=True)
+class SelectConfig:
+    k_neighbors: int = 10  # pool frames each failure frame votes for
+    min_cluster_size: int = 5  # failure frames a cluster needs to be guaranteed >= 1 demo
+    frame_tolerance: float = 0.15  # flag arms whose added frame counts differ by more than this
+
+
+@dataclass(frozen=True)
+class PathsConfig:
+    runs_dir: str = "runs"
+
+
+@dataclass(frozen=True)
 class ExperimentConfig:
     name: str = "base"
     seed: int = 0
@@ -116,6 +123,7 @@ class ExperimentConfig:
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
     heuristics: HeuristicsConfig = field(default_factory=HeuristicsConfig)
+    select: SelectConfig = field(default_factory=SelectConfig)
 
     @property
     def exp_dir(self) -> Path:
