@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from dengine.analysis.agreement import adjusted_rand_index, cluster_type_agreement, label_accuracy
+from dengine.analysis.cluster import TABLE_COLUMNS
 
 
 def _heuristic():
@@ -63,7 +64,7 @@ def _frames():
         ("c", 0, 2),
         ("c", 2, 1),
     ]
-    return pd.DataFrame(rows, columns=["episode_id", "t", "cluster"])
+    return pd.DataFrame(rows, columns=["episode_id", "t", "cluster_id"])
 
 
 def test_cluster_agreement_frame_level():
@@ -91,3 +92,16 @@ def test_cluster_agreement_rejects_untyped_episodes():
         cluster_type_agreement(_frames(), pd.Series({"a": "stall"}))
     with pytest.raises(ValueError):
         cluster_type_agreement(_frames(), pd.Series({"a": "stall"}), level="run")
+    with pytest.raises(ValueError, match="no clustered frames"):
+        cluster_type_agreement(_frames().iloc[:0], pd.Series({"a": "stall"}))
+
+
+def test_cluster_agreement_reads_phase3_cluster_table():
+    # Exactly the columns cluster.py writes to failure_clusters.parquet.
+    table = pd.DataFrame(
+        [("a", "baseline_s0", "selection", t, f"frames/a/{t:04d}.png", 0) for t in range(3)]
+        + [("b", "baseline_s0", "selection", t, f"frames/b/{t:04d}.png", 1) for t in range(2)],
+        columns=TABLE_COLUMNS,
+    )
+    out = cluster_type_agreement(table, pd.Series({"a": "push_away", "b": "stall"}))
+    assert out.n == 5 and out.ari == pytest.approx(1.0)

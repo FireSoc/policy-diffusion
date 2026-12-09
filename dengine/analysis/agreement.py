@@ -3,8 +3,8 @@
 Pure functions on plain mappings and DataFrames, so they are testable without FiftyOne. The FiftyOne glue
 is thin: hand labels are tags on rollout samples, so `{sample.episode_id: tag}` read from the rollouts
 dataset (one tag per labelled episode) is the `hand_labels` argument of `label_accuracy`; cluster ids are
-a per-frame field written by `analysis/cluster.py`, which exported as `(episode_id, t, cluster)` rows is
-the `frame_clusters` argument of `cluster_type_agreement`.
+a per-frame field written by `analysis/cluster.py`, and its `failure_clusters.parquet` table (columns
+`episode_id, t, cluster_id`, ...) is the `frame_clusters` argument of `cluster_type_agreement`.
 
 Reconciling per-frame clusters with per-episode types: by default every failure frame inherits its
 episode's primary type and agreement is computed over frames. That matches how the clusters are used: the
@@ -21,6 +21,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
+
+from dengine.analysis.cluster import CLUSTER_FIELD
 
 
 @dataclass(frozen=True)
@@ -90,20 +92,23 @@ def cluster_type_agreement(
 ) -> ClusterAgreement:
     """Contingency table and ARI between CLIP clusters (per frame) and heuristic types (per episode).
 
-    frame_clusters: columns `episode_id`, `t`, `cluster`, one row per failure frame.
+    frame_clusters: columns `episode_id`, `t`, `cluster_id` (`CLUSTER_FIELD`), one row per failure frame,
+    e.g. Phase 3's `failure_clusters.parquet`.
     episode_types: primary type indexed by episode_id (e.g. `classify_failures(...)["primary"]`).
-    Raises KeyError if a clustered frame's episode has no type.
+    Raises KeyError if a clustered frame's episode has no type, ValueError if there are no frames.
     """
     if level not in ("frame", "episode"):
         raise ValueError(f"level must be 'frame' or 'episode', got {level!r}")
+    if frame_clusters.empty:
+        raise ValueError("no clustered frames to compare")  # ARI of nothing would read as perfect agreement
     missing = set(frame_clusters["episode_id"]) - set(episode_types.index)
     if missing:
         raise KeyError(f"clustered episodes without a heuristic type: {sorted(missing)}")
     if level == "frame":
-        clusters = frame_clusters["cluster"].to_numpy()
+        clusters = frame_clusters[CLUSTER_FIELD].to_numpy()
         types = episode_types.loc[frame_clusters["episode_id"]].to_numpy()
     else:
-        majority = frame_clusters.groupby("episode_id")["cluster"].agg(
+        majority = frame_clusters.groupby("episode_id")[CLUSTER_FIELD].agg(
             lambda c: c.value_counts().sort_index().idxmax()
         )
         clusters = majority.to_numpy()
