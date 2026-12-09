@@ -186,8 +186,8 @@ The plain files are the contract for downstream code; FiftyOne is for humans.
 Pose error is measured against gym-pusht's fixed goal `[256, 256, π/4]` (verified against
 `info["goal_pose"]` in a slow test), position at the block's centre of gravity, angle wrapped to
 [−180°, 180°). Primary type precedence: `timeout_low` > `push_away` > `wrong_orientation` >
-`rotation_error` / `translation_error` > `stall`, with `unclassified` when no rule holds. Rotation vs translation, when both
-hold, goes to the larger error relative to its minimum.
+`rotation_error` / `translation_error` > `stall`, with `unclassified` when no rule holds. Rotation vs
+translation, when both hold, goes to the larger error relative to its minimum.
 
 **Why:** measuring at the CoG keeps a pure rotation from looking like translation (the body origin is 45 px
 from the CoG). `timeout_low` first because pose error at the peak means nothing if the block never got

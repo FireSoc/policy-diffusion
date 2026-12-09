@@ -109,7 +109,7 @@ def _features(**kw):
 @pytest.mark.parametrize(
     "features, expected",
     [
-        # Strict ">" thresholds: exactly at the threshold does not fire.
+        # Strict thresholds: exactly at the threshold does not fire.
         (_features(max_coverage=CFG.timeout_low_max_coverage), []),
         (_features(max_coverage=CFG.timeout_low_max_coverage - 1e-6), ["timeout_low"]),
         (_features(coverage_drop=CFG.push_away_drop), []),

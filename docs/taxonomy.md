@@ -50,9 +50,9 @@ is the path length of the block's fastest-moving corner over the window (px), so
 place as well as translation.
 
 **Primary type precedence:** `timeout_low` > `push_away` > `wrong_orientation` > `rotation_error` /
-`translation_error` > `stall`
-> `unclassified`. When both rotation and translation hold, the larger of `ang_err / rotation_min_deg` and
-`pos_err / translation_min_px` wins (rotation on an exact tie). Rationale in `docs/decisions.md`.
+`translation_error` > `stall` > `unclassified`. When both rotation and translation hold, the larger of
+`ang_err / rotation_min_deg` and `pos_err / translation_min_px` wins (rotation on an exact tie).
+Rationale in `docs/decisions.md`.
 
 ## Provisional calibration: pretrained checkpoint on dev seeds
 
@@ -70,10 +70,11 @@ What the data showed, and the threshold it set:
   combined near misses with no type.
 - **A wrong-orientation local optimum.** 9/45 failures peak with the block rotated 85–120° from the goal.
   Rotated ~110–120°, the T can still reach 0.66–0.69 coverage (best over CoG offsets up to 40 px), and the
-  policy settles there with the CoG 1–39 px (8 of 9 within 27 px) from the goal's. `position_near_px` was raised from 10 to
-  **30 px** so these count as on the target area rather than `unclassified`. They are a distinct mode worth
-  targeting, so they get their own type, `wrong_orientation`, split from `rotation_error` at **45°**: the
-  middle of the empty gap between near misses (≤ 4.5°) and this optimum (≥ 85°).
+  policy settles there with the CoG 1–39 px (8 of 9 within 27 px) from the goal's. `position_near_px`
+  was raised from 10 to **30 px** so these count as on the target area rather than `unclassified`. They
+  are a distinct mode worth targeting, so they get their own type, `wrong_orientation`, split from
+  `rotation_error` at **45°**: the middle of the empty gap between near misses (≤ 4.5°) and this
+  optimum (≥ 85°).
 - **Push-away drops have no clean gap.** Drops of 0.10–0.16 are near misses that dithered off
   (e.g. 0.94 → 0.81), while ≥ 0.21 are clear regressions (to 0.30–0.80, or 0 in one case). The largest gap
   in the upper range is 0.159 → 0.214, so `push_away_drop` was raised from 0.1 to **0.2**.

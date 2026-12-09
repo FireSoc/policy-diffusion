@@ -28,8 +28,9 @@ Primary type precedence (first that fires wins):
 Why this order: `timeout_low` makes the pose error at the peak meaningless (the block was never near the
 goal). `push_away` is a distinct behaviour that dominates the failure frames (t* to the end), which are
 what curation targets. `wrong_orientation` excludes `rotation_error` and `translation_error` by
-construction (its angle error is far above `angle_near_deg`). Rotation and translation describe *what* was wrong with the best attempt, which is
-more actionable for picking demos than the fact that the policy also stalled. When both rotation and
+construction (its angle error is far above `angle_near_deg`). Rotation and translation describe *what*
+was wrong with the best attempt, which is more actionable for picking demos than the fact that the policy
+also stalled. When both rotation and
 translation fire, the larger error relative to its own minimum wins (with 1° and 1 px minimums, each costs
 roughly the same coverage: ~0.02 per degree, ~0.025 per px; see docs/taxonomy.md). `unclassified` means no
 rule fired and is reported rather than forced into a type.
