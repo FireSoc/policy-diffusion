@@ -56,6 +56,14 @@ class EvalConfig:
 
 
 @dataclass(frozen=True)
+class RolloutConfig:
+    """Which frames the rollout logger saves as PNG (every step is always logged in steps.parquet)."""
+
+    frame_every: int = 10  # every k-th step of every episode
+    tail_every: int = 4  # from t_max_coverage to the end, every k'-th step (the stuck/regressing states)
+
+
+@dataclass(frozen=True)
 class PathsConfig:
     runs_dir: str = "runs"
 
@@ -69,6 +77,7 @@ class ExperimentConfig:
     train: TrainConfig = field(default_factory=TrainConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
+    rollout: RolloutConfig = field(default_factory=RolloutConfig)
 
     @property
     def exp_dir(self) -> Path:
