@@ -191,11 +191,14 @@ def log_rollouts(
     """Roll out `checkpoint` on `env_seeds` with the eval sampler and batch size, logging everything.
 
     Skips if this (run, seed set) is already logged with the same inputs; raises if it was logged with
-    different ones, since the schema's path has no room for two versions.
+    different ones, since the schema's path has no room for two versions. Returns the run's meta; a
+    skipped call adds `"skipped": True`.
     """
     from dengine.eval import load_actor, sampler_tag
     from dengine.rollout.runner import run_episodes
 
+    if len(env_seeds) == 0:
+        raise ValueError("no env seeds to roll out")
     _check_seed_set(cfg, env_seeds, seed_set)
     e = cfg.eval
     logger = RolloutLogger(
@@ -226,7 +229,7 @@ def log_rollouts(
         if {k: old.get(k) for k in inputs} != inputs:
             raise RuntimeError(f"{logger.out_dir} was logged with different inputs; delete it to re-run")
         print(f"[rollout] {logger.out_dir} already logged; skipping")
-        return old
+        return {**old, "skipped": True}  # in-memory only: tells callers not to log compute again
 
     actor = load_actor(checkpoint, device, e.noise_scheduler, e.inference_steps, torch_seed)
     t0 = time.time()
@@ -246,7 +249,8 @@ def _check_seed_set(cfg: ExperimentConfig, env_seeds: Sequence[int], seed_set: s
     """Refuse to label seeds with the wrong set (e.g. dev seeds as "selection")."""
     from dengine.splits import env_seed_lists
 
-    blocks = dict(zip(schema.SEED_SETS, env_seed_lists(cfg.seeds), strict=True))
+    ev, sel, dev = env_seed_lists(cfg.seeds)
+    blocks = {"eval": ev, "selection": sel, "dev": dev}
     outside = set(env_seeds) - set(blocks[seed_set])
     if outside:
         raise ValueError(f"{len(outside)} env seeds are not in the {seed_set!r} block, e.g. {min(outside)}")
@@ -299,10 +303,6 @@ def main():
     device = resolve_device(args.device if args.device != "auto" else cfg.train.device)
     for ts in train_seeds:
         ckpt, env_seeds = arm_checkpoint_and_seeds(cfg, args.arm, ts, args.seed_set, args.n)
-        already = (
-            schema.rollout_dir(cfg.exp_dir, schema.make_run_id(args.arm, ts), args.seed_set)
-            / "episodes.parquet"
-        ).exists()
         meta = log_rollouts(
             cfg,
             ckpt,
@@ -313,7 +313,7 @@ def main():
             seed_set=args.seed_set,
             device=device,
         )
-        if not already:
+        if not meta.get("skipped"):
             n_gpus = 1 if device == "cuda" else 0
             log_compute(
                 cfg,

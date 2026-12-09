@@ -169,13 +169,13 @@ def test_log_rollouts_writes_meta_and_skips_identical_rerun(tmp_path, fake_sim, 
     assert meta["success_rate"] == pytest.approx(1 / 3) and meta["batch_size"] == 2
     assert meta["env_seeds"] == list(SCRIPTS) and meta["sampler"] == "ddpm100"
     on_disk = json.loads((schema.rollout_dir(tmp_path, "baseline_s0", "dev") / "meta.json").read_text())
-    assert on_disk == meta
+    assert on_disk == meta and "skipped" not in meta
 
     def fail(*a, **k):
         raise AssertionError("should have skipped")
 
     monkeypatch.setattr(dengine.eval, "load_actor", fail)
-    assert _run(cfg, tmp_path, list(SCRIPTS)) == meta
+    assert _run(cfg, tmp_path, list(SCRIPTS)) == {**meta, "skipped": True}
 
 
 def test_log_rollouts_refuses_to_overwrite_with_different_inputs(tmp_path, fake_sim):
@@ -183,6 +183,11 @@ def test_log_rollouts_refuses_to_overwrite_with_different_inputs(tmp_path, fake_
     _run(cfg, tmp_path, list(SCRIPTS))
     with pytest.raises(RuntimeError, match="different inputs"):
         _run(cfg, tmp_path, [DEV, DEV + 1])
+
+
+def test_log_rollouts_rejects_empty_seed_list(tmp_path, fake_sim):
+    with pytest.raises(ValueError, match="no env seeds"):
+        _run(_cfg(tmp_path), tmp_path, [])
 
 
 def test_log_rollouts_rejects_seeds_outside_the_named_set(tmp_path, fake_sim):
