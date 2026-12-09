@@ -118,12 +118,18 @@ def save_clusters(table: pd.DataFrame, exp_dir: str | Path, params: dict) -> Pat
     return path
 
 
-def write_to_fiftyone(dataset, table: pd.DataFrame, acfg: AnalysisConfig, seed: int) -> None:
-    """Set `cluster_id` on every sample (None if not clustered) and compute a seeded UMAP of the clustered ones."""
+def write_to_fiftyone(
+    dataset, table: pd.DataFrame, embeddings_cache: str | Path, acfg: AnalysisConfig, seed: int
+) -> None:
+    """Set `cluster_id` on every sample (None if not clustered) and compute a seeded UMAP of the clustered ones.
+
+    UMAP reads embeddings from the disk cache, not the dataset's field, so it works right after a re-ingest
+    (which drops the field) without re-running `embed`.
+    """
     import fiftyone.brain as fob
     from fiftyone import ViewField as F
 
-    from dengine.analysis.embed import EMBEDDING_FIELD
+    from dengine.analysis.embed import load_embeddings
 
     by_key = dict(zip(table["frame_key"], table["cluster_id"].astype(int), strict=True))
     dataset.set_values(CLUSTER_FIELD, [by_key.get(k) for k in dataset.values("frame_key")])
@@ -131,9 +137,10 @@ def write_to_fiftyone(dataset, table: pd.DataFrame, acfg: AnalysisConfig, seed: 
     view = dataset.match(F("frame_key").is_in(list(by_key)))
     if UMAP_BRAIN_KEY in dataset.list_brain_runs():
         dataset.delete_brain_run(UMAP_BRAIN_KEY)
+    _, emb = load_embeddings(embeddings_cache, view.values("frame_key"))  # (n, D), in view order
     fob.compute_visualization(
         view,
-        embeddings=EMBEDDING_FIELD,
+        embeddings=emb,
         method="umap",
         brain_key=UMAP_BRAIN_KEY,
         seed=seed,
@@ -166,7 +173,7 @@ def run(cfg: ExperimentConfig, run_id: str, seed_set: str = "selection") -> pd.D
 
     name = fo_ingest.dataset_name(cfg.name, "rollouts")
     if fo.dataset_exists(name):
-        write_to_fiftyone(fo.load_dataset(name), table, cfg.analysis, cfg.seed)
+        write_to_fiftyone(fo.load_dataset(name), table, cache, cfg.analysis, cfg.seed)
     return table
 
 

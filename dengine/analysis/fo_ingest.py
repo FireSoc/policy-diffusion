@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 
 from dengine.config import ExperimentConfig, load_config
-from dengine.data.schema import read_episodes, read_steps, validate_consistency
+from dengine.data.schema import frame_path, read_episodes, read_steps, validate_consistency
 
 POOL_FRAMES_DIR = "pool_frames"
 EPISODE_FIELDS = (
@@ -122,7 +122,7 @@ def rollout_frame_table(exp_dir: str | Path, rollout_dirs: list[Path] | None = N
 def _frames_for_rollout_dir(exp_dir: Path, episodes: pd.DataFrame, steps: pd.DataFrame) -> pd.DataFrame:
     rows = []
     for episode_id in episodes["episode_id"]:
-        ts = _frame_ts(exp_dir / "frames" / episode_id)
+        ts = _frame_ts(frame_path(exp_dir, episode_id, 0).parent)
         if not ts:
             raise FileNotFoundError(f"no saved frames for episode {episode_id!r}")
         rows += [(episode_id, t) for t in ts]
@@ -135,10 +135,7 @@ def _frames_for_rollout_dir(exp_dir: Path, episodes: pd.DataFrame, steps: pd.Dat
         raise ValueError(f"saved frames without a step row, e.g. {bad}")
     frames = frames.merge(episodes[list(EPISODE_FIELDS)], on="episode_id", validate="many_to_one")
 
-    paths = [
-        exp_dir / "frames" / e / f"{t:04d}.png"
-        for e, t in zip(frames["episode_id"], frames["t"], strict=True)
-    ]
+    paths = [frame_path(exp_dir, e, t) for e, t in zip(frames["episode_id"], frames["t"], strict=True)]
     frames["filepath"] = [str(p.resolve()) for p in paths]
     frames["frame_key"] = [frame_key(exp_dir, p) for p in paths]
     frames["is_failure_frame"] = is_failure_frame(frames["success"], frames["t"], frames["t_max_coverage"])
