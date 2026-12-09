@@ -96,6 +96,8 @@ def test_state_vector():
         (lambda e: e.assign(max_coverage=1.5), "coverage"),
         (lambda e: e.assign(success=True), "success"),
         (lambda e: e.assign(t_max_coverage=99), "t_max_coverage"),
+        (lambda e: e.assign(final_coverage=e["max_coverage"] + 0.01), "final_coverage exceeds"),
+        (lambda e: e.assign(episode_length=0, t_max_coverage=0), "episode_length"),
         (lambda e: e.assign(init_block_pose=[[1.0, 2.0]] * len(e)), "init_block_pose"),
         (lambda e: pd.concat([e, e.iloc[:1]]), "duplicate"),
     ],
@@ -118,5 +120,9 @@ def test_inconsistent_tables():
     episodes, steps = _synthetic()
     with pytest.raises(ValueError, match="episode_length"):
         validate_consistency(episodes.assign(episode_length=[4, 5]), steps)
+    with pytest.raises(ValueError, match="max_coverage disagrees"):
+        validate_consistency(episodes.assign(max_coverage=[0.97, 0.4]), steps)
+    with pytest.raises(ValueError, match="final_coverage disagrees"):
+        validate_consistency(episodes.assign(final_coverage=[0.97, 0.2]), steps)
     with pytest.raises(ValueError, match="different"):
         validate_consistency(episodes, steps[steps["t"] < 99].iloc[:4])
