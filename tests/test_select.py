@@ -287,3 +287,81 @@ def test_frame_imbalance_flags_pairs_over_tolerance():
 
 def test_selection_log_path():
     assert selection_log_path("runs/exp", "random").as_posix() == "runs/exp/selections/random.json"
+
+
+@pytest.mark.parametrize("selector", TARGETED, ids=lambda m: m.ARM)
+def test_fallback_prefers_episodes_hit_by_any_failure_frame(selector):
+    # Cluster 0 (10 frames) sits on demo 0; 3 noise frames sit on demo 5; every other demo is far from
+    # both. With k=1, cluster 0 fills 1 of its 3 slots; the fallback must take demo 5 (hit by noise
+    # frames) before any zero-hit demo.
+    a_emb, b_emb = np.eye(DIM)[0], np.eye(DIM)[1]
+    a_state = state_vector([[100.0, 100.0]], [[200.0, 200.0, 0.5]])[0]
+    b_state = state_vector([[400.0, 400.0]], [[100.0, 100.0, 2.0]])[0]
+    failures = FailureFrames(
+        episode_id=np.array(["f"] * 13),
+        t=np.arange(13),
+        cluster_id=np.array([0] * 10 + [NOISE_CLUSTER] * 3),
+        embedding=np.vstack([np.tile(a_emb, (10, 1)), np.tile(b_emb, (3, 1))]),  # (13, DIM)
+        state=np.vstack([np.tile(a_state, (10, 1)), np.tile(b_state, (3, 1))]),  # (13, 6)
+    )
+    n_pool = 12
+    emb = np.tile(-(a_emb + b_emb), (n_pool, 1))  # far from both in cosine
+    state = np.tile(state_vector([[300.0, 50.0]], [[450.0, 450.0, -1.0]])[0], (n_pool, 1))
+    emb[0], state[0] = a_emb, a_state
+    emb[5], state[5] = b_emb, b_state
+    pool_frames = PoolFrames(
+        episode_id=np.arange(n_pool), t=np.zeros(n_pool, dtype=int), embedding=emb, state=state
+    )
+
+    sel = selector.select(
+        {e: 50 for e in range(n_pool)},
+        failures,
+        pool_frames,
+        3,
+        0,
+        SelectConfig(k_neighbors=1, min_cluster_size=1),
+    )
+    assert sel.episode_ids[:2] == (0, 5)
+    assert sel.log["fallback"][0] == {"episode_id": 5, "hits_all_failures": 3}
+    assert sel.log["fallback"][1]["hits_all_failures"] == 0
+
+
+def test_state_selector_normalises_so_angle_counts():
+    # Two clusters at the same position, differing only in block angle. Planted demos match each
+    # cluster's angle but jitter in position by ~15 px; raw pixel distance would be dominated by that
+    # jitter (sin/cos differ by at most 2), so only per-dimension normalisation recovers the clusters.
+    rng = np.random.default_rng(0)
+    centre = (200.0, 200.0, 250.0, 250.0)
+    thetas = {0: 0.0, 1: np.pi / 2}
+    failures = FailureFrames(
+        episode_id=np.array(["f"] * 40),
+        t=np.arange(40),
+        cluster_id=np.repeat([0, 1], 20),
+        embedding=np.zeros((40, DIM)),  # unused by targeted_state
+        state=np.vstack([_poses(rng, (*centre, thetas[c]), 20, spread=0.0) for c in (0, 1)]),  # (40, 6)
+    )
+    planted = {0: set(range(0, 4)), 1: set(range(4, 8))}
+    rows = []
+    for c, ids in planted.items():
+        rows += [(e, _poses(rng, (*centre, thetas[c]), FRAMES_PER_DEMO, spread=15.0)) for e in ids]
+    for e in range(8, 28):  # distractors anywhere on the table, any angle
+        xy = rng.uniform(0, 512, size=4)
+        rows.append((e, _poses(rng, (*xy, rng.uniform(-np.pi, np.pi)), FRAMES_PER_DEMO, spread=15.0)))
+    pool_frames = PoolFrames(
+        episode_id=np.repeat([e for e, _ in rows], FRAMES_PER_DEMO),
+        t=np.tile(np.arange(FRAMES_PER_DEMO), len(rows)),
+        embedding=None,
+        state=np.vstack([s for _, s in rows]),  # (M, 6)
+    )
+
+    sel = targeted_state.select(
+        {e: FRAMES_PER_DEMO for e, _ in rows},
+        failures,
+        pool_frames,
+        4,
+        0,
+        SelectConfig(k_neighbors=10, min_cluster_size=5),
+    )
+    chosen = {c["cluster_id"]: set(c["chosen"]) for c in sel.log["clusters"]}
+    assert chosen[0] <= planted[0] and chosen[1] <= planted[1]
+    assert len(chosen[0]) == len(chosen[1]) == 2
