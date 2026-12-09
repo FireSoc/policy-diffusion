@@ -179,3 +179,59 @@ The plain files are the contract for downstream code; FiftyOne is for humans.
 - **Output:** `runs/<exp>/analysis/failure_clusters.parquet` (`episode_id, run_id, seed_set, t,
   frame_key, cluster_id`, one row per clustered frame) plus `failure_clusters.json` (parameters, per-cluster
   frame and episode counts).
+
+### D11. Failure-type heuristics: error measure, precedence, provisional thresholds (Phase 4, 2026-12-08)
+
+**Decision:** `dengine/analysis/heuristics.py` types each failed episode from the rollout state tables.
+Pose error is measured against gym-pusht's fixed goal `[256, 256, π/4]` (verified against
+`info["goal_pose"]` in a slow test), position at the block's centre of gravity, angle wrapped to
+[−180°, 180°). Primary type precedence: `timeout_low` > `push_away` > `wrong_orientation` >
+`rotation_error` / `translation_error` > `stall`, with `unclassified` when no rule holds. Rotation vs
+translation, when both hold, goes to the larger error relative to its minimum.
+
+**Why:** measuring at the CoG keeps a pure rotation from looking like translation (the body origin is 45 px
+from the CoG). `timeout_low` first because pose error at the peak means nothing if the block never got
+close; `push_away` next because it dominates the failure frames (t* to end) that curation targets;
+rotation/translation before stall because they say *what* data is missing, while stalling is a symptom
+that accompanies most near misses. `unclassified` is reported rather than forced.
+
+**Thresholds are PROVISIONAL** (`heuristics:` in `configs/base.yaml`): set from the env's coverage
+geometry and a 100-episode pretrained-checkpoint rollout on dev seeds (docs/taxonomy.md has the numbers).
+Two changed after looking at that rollout: `position_near_px` 10 → 30 (a wrong-orientation local optimum
+at ~110–120° with the CoG up to ~27 px off) and `push_away_drop` 0.1 → 0.2 (separates dithering from
+clear regressions). They must be re-set from the baseline's own selection rollouts and checked against the
+hand labels (target ≥ ~70% primary accuracy) before any reported number uses them.
+
+### D12. `wrong_orientation` is its own failure type, split from `rotation_error` at 45° (Phase 4, 2026-12-08)
+
+**Decision:** a sixth type, `wrong_orientation`: at the peak the block is on the target area (CoG within
+`position_near_px`) but its angle error exceeds `wrong_orientation_min_deg` (45°). `rotation_error` now
+covers 1°–45°, so the two never both fire. Precedence: after `push_away`, before rotation/translation.
+Extends the CLAUDE.md taxonomy, which says to refine it after inspecting rollouts.
+
+**Why:** on the pretrained checkpoint's dev-seed rollout, 9/45 failures settle with the T rotated
+85–120° (a ~110–120° T still covers ~0.67 of the target), while near misses are ≤ 4.5° off. These are a
+different failure, needing different demos (large re-orientation) than a fine rotation miss, and
+lumping them together would blur the per-type success rates the experiment reports. 45° sits in the
+middle of the empty gap; like the other thresholds it is provisional.
+
+### D13. Cluster–type agreement is computed per failure frame by default (Phase 4, 2026-12-08)
+
+**Decision:** `agreement.cluster_type_agreement` gives each CLIP-clustered failure frame its episode's
+primary heuristic type and computes the contingency table and adjusted Rand index over frames.
+`level="episode"` (majority cluster per episode, ties to the smallest id) is the robustness check.
+HDBSCAN noise (−1) counts as a cluster unless filtered by the caller.
+
+**Why:** clusters are per frame and the targeted selectors allocate budget by failure-frame counts, so an
+episode should weigh in proportion to its frames. ARI is computed from the contingency table in our own
+code (tested against scikit-learn) so the core package does not need the curation extra.
+
+### D14. Demo states: frame t is pre-action, rollout step t is post-action (Phase 4, 2026-12-08)
+
+**Decision:** `dengine/data/demo_state.py` returns, per lerobot/pusht frame, `agent_pos` from
+`observation.state` and `block_pose` from a Kabsch fit to `pusht_keypoints` (D1), keyed by
+`(episode_index, t = frame_index)`. Frame t is the state *before* action t (LeRobot's convention), unlike
+rollout step t (after action t). Not shifted, because `targeted_state` only does nearest-neighbour search
+over states, where the offset is irrelevant. All 206 episodes take ~6 s to compute (max fit residual
+1.5e-5 px) and are cached as parquet when `cache_dir` is given. Demo θ is in (−π, π]; rollout θ is
+unbounded, which `state_vector`'s sin/cos absorbs.
