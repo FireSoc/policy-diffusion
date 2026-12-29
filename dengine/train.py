@@ -92,6 +92,7 @@ def build_train_command(
         f"--dataset.root={dataset_root}",
         "--env.type=pusht",
         "--eval_steps=0",  # we evaluate with our own runner, on fixed seeds, after training
+        "--env_eval_freq=0",  # disable periodic sim evals during training (LeRobot 0.7 default is 20000)
         f"--steps={t.steps}",
         f"--batch_size={t.batch_size}",
         f"--num_workers={t.num_workers}",
