@@ -1,10 +1,11 @@
-"""Aggregate eval results across arms and seeds into Phase 7 tables (JSON + CSV)."""
+"""Aggregate eval results across arms and seeds into Phase 7 tables (JSON + CSV + Markdown)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -46,6 +47,93 @@ def paired_diff_bootstrap_ci(
 def eval_episodes_path(cfg: ExperimentConfig, arm: str, train_seed: int, seed_set: str = "eval") -> Path:
     tag = sampler_tag(cfg.eval.noise_scheduler, cfg.eval.inference_steps)
     return cfg.exp_dir / "eval" / arm / f"seed{train_seed}" / f"{seed_set}_{tag}" / "episodes.parquet"
+
+
+def render_markdown(result: dict) -> str:
+    """Render experiment summary dict into a readable Markdown report."""
+    now_utc = datetime.now(UTC)
+    now_cairo = now_utc.astimezone(timezone(timedelta(hours=2)))
+    lines = [
+        f"# Policy Diffusion Results ({result['experiment']})",
+        "",
+        f"- **Updated:** {now_cairo.strftime('%Y-%m-%d %H:%M UTC+2')} ({now_utc.strftime('%Y-%m-%d %H:%M UTC')})",
+        f"- **Seed set:** `{result['seed_set']}` | **Sampler:** `{result['sampler']}`",
+        "",
+        "## Pooled Summary by Arm",
+        "",
+        "| Arm | Seeds | Pooled k/n | Pooled Success | 95% Bootstrap CI | Seed Mean +/- Std | Mean Max Coverage |",
+        "| --- | --- | ---: | ---: | --- | ---: | ---: |",
+    ]
+    arms = result.get("arms", {})
+    if not arms:
+        lines.append("| *(no evaluated checkpoints yet)* | | | | | | |")
+    for arm, info in arms.items():
+        seeds_str = ",".join(str(s) for s in info["seeds"])
+        lo, hi = info["pooled_bootstrap_ci"]
+        lines.append(
+            f"| `{arm}` | {seeds_str} ({info['n_seeds']}) | "
+            f"{info['pooled_k']}/{info['pooled_n']} | "
+            f"{info['pooled_success_rate']:.1%} | "
+            f"[{lo:.1%}, {hi:.1%}] | "
+            f"{info['seed_mean']:.1%} +/- {info['seed_std']:.1%} | "
+            f"{info['pooled_mean_max_coverage']:.3f} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Per-Seed Results",
+            "",
+            "| Arm | Seed | k/n | Success Rate | 95% Wilson CI | Mean Max Coverage |",
+            "| --- | ---: | ---: | ---: | --- | ---: |",
+        ]
+    )
+    for arm, info in arms.items():
+        for sr in info["per_seed"]:
+            wlo, whi = sr["wilson_ci"]
+            lines.append(
+                f"| `{arm}` | {sr['train_seed']} | "
+                f"{sr['n_success']}/{sr['n_episodes']} | "
+                f"{sr['success_rate']:.1%} | "
+                f"[{wlo:.1%}, {whi:.1%}] | "
+                f"{sr['mean_max_coverage']:.3f} |"
+            )
+
+    comparisons = result.get("comparisons", {})
+    if comparisons:
+        lines.extend(
+            [
+                "",
+                "## Pairwise Comparisons (Stratified Bootstrap)",
+                "",
+                "| Comparison | Diff (pp) | 95% Bootstrap CI (pp) | Significant (95%) |",
+                "| --- | ---: | --- | --- |",
+            ]
+        )
+        for name, cmp in comparisons.items():
+            clo, chi = cmp["bootstrap_ci"]
+            sig = "Yes" if cmp["significant_95"] else "No"
+            lines.append(
+                f"| `{name}` | {cmp['diff'] * 100:+.2f} | " f"[{clo * 100:+.2f}, {chi * 100:+.2f}] | {sig} |"
+            )
+
+    pft = result.get("per_failure_type", {})
+    if pft:
+        arm_names = list(arms.keys())
+        header = "| Failure Type | N eval seeds | " + " | ".join(f"`{a}`" for a in arm_names) + " |"
+        sep = "| --- | ---: | " + " | ".join("---:" for _ in arm_names) + " |"
+        lines.extend(["", "## Success Rate by Baseline-s0 Failure Type", "", header, sep])
+        for ftype, row in pft.items():
+            cells = []
+            for a in arm_names:
+                ar = row["by_arm"].get(a)
+                cells.append(
+                    f"{ar['pooled_success_rate']:.1%} ({ar['pooled_k']}/{ar['pooled_n']})" if ar else "-"
+                )
+            lines.append(f"| `{ftype}` | {row['n_eval_seeds']} | " + " | ".join(cells) + " |")
+
+    lines.append("")
+    return "\n".join(lines)
 
 
 def summarize_experiment(cfg: ExperimentConfig, arms: tuple[str, ...] = ARMS, seed_set: str = "eval") -> dict:
@@ -122,12 +210,12 @@ def summarize_experiment(cfg: ExperimentConfig, arms: tuple[str, ...] = ARMS, se
     if (base_eval_rdir / "episodes.parquet").exists() and (base_eval_rdir / "steps.parquet").exists():
         ep_df = read_episodes(base_eval_rdir / "episodes.parquet")
         st_df = read_steps(base_eval_rdir / "steps.parquet")
-        typed = classify_failures(ep_df, st_df, cfg.heuristics)
+        typed = classify_failures(ep_df, st_df, cfg.heuristics).copy()
         ep_seed_map = ep_df.set_index("episode_id")["env_seed"].to_dict()
-        typed["env_seed"] = typed["episode_id"].map(ep_seed_map)
+        typed["env_seed"] = typed.index.map(ep_seed_map)
         type_to_seeds = {
             str(ftype): sorted(int(x) for x in grp["env_seed"].tolist())
-            for ftype, grp in typed.groupby("primary_type")
+            for ftype, grp in typed.groupby("primary")
         }
         type_to_seeds["baseline_s0_succeeded"] = sorted(
             int(x) for x in ep_df[ep_df["success"]]["env_seed"].tolist()
@@ -143,11 +231,12 @@ def summarize_experiment(cfg: ExperimentConfig, arms: tuple[str, ...] = ARMS, se
                     vals.append(sub["success"].to_numpy(dtype=bool))
                 if vals:
                     pooled = np.concatenate(vals)
-                    row["by_arm"][arm] = {
-                        "pooled_success_rate": round(float(pooled.mean()), 6),
-                        "pooled_k": int(pooled.sum()),
-                        "pooled_n": int(len(pooled)),
-                    }
+                    if len(pooled) > 0:
+                        row["by_arm"][arm] = {
+                            "pooled_success_rate": round(float(pooled.mean()), 6),
+                            "pooled_k": int(pooled.sum()),
+                            "pooled_n": int(len(pooled)),
+                        }
             per_failure_type[ftype] = row
     result = {
         "experiment": cfg.name,
@@ -160,6 +249,7 @@ def summarize_experiment(cfg: ExperimentConfig, arms: tuple[str, ...] = ARMS, se
     out_dir = cfg.exp_dir / "analysis"
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "results_summary.json").write_text(json.dumps(result, indent=2))
+    (out_dir / "results.md").write_text(render_markdown(result))
     rows = []
     for arm, info in arms_out.items():
         for sr in info["per_seed"]:

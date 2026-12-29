@@ -34,6 +34,10 @@ STAGES = (
 )
 
 
+def _contingency_to_json(df) -> dict[str, dict[str, int]]:
+    return {str(col): {str(idx): int(val) for idx, val in df[col].items()} for col in df.columns}
+
+
 def build_train_jobs(arms: list[str], seeds: list[int], interleave: bool = True) -> list[tuple[str, int]]:
     if not interleave:
         return [(a, s) for a in arms for s in seeds]
@@ -135,21 +139,29 @@ def run_analysis(cfg: ExperimentConfig, baseline_seed: int = 0) -> dict:
     heur_df = classify_failures(episodes, steps, cfg.heuristics)
     analysis_dir = cfg.exp_dir / "analysis"
     analysis_dir.mkdir(parents=True, exist_ok=True)
-    heur_df.to_parquet(analysis_dir / "heuristics.parquet", index=False)
-    ep_types = heur_df.set_index("episode_id")["primary_type"]
-    ag_frame = cluster_type_agreement(cluster_table, ep_types, level="frame")
-    ag_ep = cluster_type_agreement(cluster_table, ep_types, level="episode")
-    summary = {
+    heur_out = heur_df.reset_index()
+    heur_out["secondary"] = heur_out["secondary"].apply(list)
+    heur_out.to_parquet(analysis_dir / "heuristics.parquet", index=False)
+
+    summary: dict = {
         "run_id": run_id,
         "n_episodes": int(len(episodes)),
         "n_failures": int(len(heur_df)),
         "n_failure_frames": int(len(cluster_table)),
-        "primary_type_counts": heur_df["primary_type"].value_counts().to_dict(),
-        "frame_level_ari": round(float(ag_frame.ari), 4),
-        "episode_level_ari": round(float(ag_ep.ari), 4),
-        "frame_contingency": ag_frame.contingency.to_dict(),
-        "episode_contingency": ag_ep.contingency.to_dict(),
+        "primary_type_counts": {str(k): int(v) for k, v in heur_df["primary"].value_counts().items()},
     }
+    if len(cluster_table) > 0 and len(heur_df) > 0:
+        ep_types = heur_df["primary"]
+        ag_frame = cluster_type_agreement(cluster_table, ep_types, level="frame")
+        ag_ep = cluster_type_agreement(cluster_table, ep_types, level="episode")
+        summary.update(
+            {
+                "frame_level_ari": round(float(ag_frame.ari), 4),
+                "episode_level_ari": round(float(ag_ep.ari), 4),
+                "frame_contingency": _contingency_to_json(ag_frame.contingency),
+                "episode_contingency": _contingency_to_json(ag_ep.contingency),
+            }
+        )
     (analysis_dir / "analysis_summary.json").write_text(json.dumps(summary, indent=2))
     print(f"[loop] analysis summary: {json.dumps(summary, indent=2)}")
     return summary
