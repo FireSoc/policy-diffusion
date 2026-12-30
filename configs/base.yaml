@@ -50,3 +50,15 @@ analysis:                    # Phase 3 curation (CLIP is only the curation tool,
   n_clusters: 6              # kmeans only
   hdbscan_min_cluster_size: 10   # hdbscan only
   umap_neighbors: 15         # inspection plot only
+
+heuristics:                  # failure typing (Phase 4). PROVISIONAL until set from baseline rollouts
+  timeout_low_max_coverage: 0.5   # max coverage below this -> timeout_low
+  push_away_drop: 0.2             # max - final coverage above this -> push_away
+  rotation_min_deg: 1.0           # rotation_error: angle error at peak above this ...
+  position_near_px: 30.0          #   ... and position error at most this (block on the target area)
+  wrong_orientation_min_deg: 45.0 # above this angle error (block on the target area) -> wrong_orientation
+  translation_min_px: 1.0         # translation_error: position error at peak above this ...
+  angle_near_deg: 10.0            #   ... and angle error at most this
+  stall_window: 20                # stall: this many consecutive steps with ...
+  stall_action_std_px: 5.0        #   ... action spread below this and ...
+  stall_block_motion_px: 2.0      #   ... block corner path length below this

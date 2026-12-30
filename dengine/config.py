@@ -84,6 +84,27 @@ class PathsConfig:
 
 
 @dataclass(frozen=True)
+class HeuristicsConfig:
+    """Failure-type thresholds (dengine/analysis/heuristics.py, docs/taxonomy.md).
+
+    PROVISIONAL: set from gym-pusht's coverage geometry and one pretrained-checkpoint rollout on dev seeds,
+    not yet from the baseline's own rollouts. Re-set them from the Phase 2 baseline rollouts and the
+    hand labels before reporting (docs/decisions.md).
+    """
+
+    timeout_low_max_coverage: float = 0.5  # max coverage below this -> timeout_low
+    push_away_drop: float = 0.2  # max - final coverage above this -> push_away
+    rotation_min_deg: float = 1.0  # angle error at the peak above this ...
+    position_near_px: float = 30.0  # ... with position error at most this -> rotation / wrong_orientation
+    wrong_orientation_min_deg: float = 45.0  # angle error above this (position near) -> wrong_orientation
+    translation_min_px: float = 1.0  # position error (block CoG) at the peak above this ...
+    angle_near_deg: float = 10.0  # ... with angle error at most this -> translation_error
+    stall_window: int = 20  # consecutive steps (2 s at 10 Hz) ...
+    stall_action_std_px: float = 5.0  # ... with action spread below this ...
+    stall_block_motion_px: float = 2.0  # ... and block (fastest corner) path length below this -> stall
+
+
+@dataclass(frozen=True)
 class ExperimentConfig:
     name: str = "base"
     seed: int = 0
@@ -94,6 +115,7 @@ class ExperimentConfig:
     paths: PathsConfig = field(default_factory=PathsConfig)
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
     analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
+    heuristics: HeuristicsConfig = field(default_factory=HeuristicsConfig)
 
     @property
     def exp_dir(self) -> Path:
