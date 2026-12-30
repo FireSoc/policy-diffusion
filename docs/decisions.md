@@ -117,3 +117,65 @@ coverage. It is also a first hint for the Phase 4 taxonomy (fine rotation/transl
 
 **Why:** Phase 3–5 read these files, and the selection rollouts must describe the same policy behaviour
 that eval measures.
+
+### D7. CLIP variant: open_clip ViT-B/32 (OpenAI weights) via the FiftyOne zoo (Phase 3, 2026-12-08)
+
+**Decision:** embeddings come from the FiftyOne zoo model `open-clip-torch` with `clip_model: ViT-B-32`,
+`clip_pretrained: openai` (`analysis.*` in config). The variant is part of the cache path
+(`embeddings/open_clip__ViT-B-32__openai/`), so changing it can never mix embeddings from two models.
+
+**Why not the zoo's `clip-vit-base32-torch`:** it is the same OpenAI weights as a TorchScript file, and
+loading it on MPS fails (`Cannot convert a MPS Tensor to float64`). The open_clip build runs on CPU, MPS and
+CUDA. ViT-B/32 is the smallest standard CLIP; the 96×96 frames are upsampled to 224 by its preprocessing
+anyway, so a larger variant is unlikely to see more detail. DINOv2 is the Phase 8 ablation.
+
+**Storage and distance:** the cache holds raw embeddings (float32, D = 512). Clustering L2-normalises them
+first, so k-means groups by cosine similarity, which is how CLIP embeddings are meant to be compared. The
+Phase 5 selectors should also use cosine similarity (normalise, then dot product).
+
+**Device:** MPS and CPU give slightly different floats for the same image. The cache does not record the
+device, so an experiment should embed everything on one device (in practice: the machine that runs Phase 3).
+
+### D8. Pool frames are extracted to PNGs, one dir per demo (Phase 3, 2026-12-08)
+
+**Decision:** `runs/<exp>/pool_frames/<episode_id:03d>/<t:04d>.png`, where `episode_id` is the original
+`lerobot/pusht` episode index and `t` its `frame_index`. It mirrors the rollout layout
+`frames/<episode_id>/<t:04d>.png`. Frames are decoded with `LeRobotDataset` (torchcodec) and written
+losslessly; an episode dir is written to a temp dir and renamed, and complete dirs are skipped.
+
+**Why:** FiftyOne samples need image files. Lossless PNG of the decoded video frame means the embedding sees
+exactly what the policy trains on. Pool frames therefore carry the dataset's video-compression noise, while
+rollout frames are rendered directly by the sim (D1 measured the difference: 0.59/255 mean abs error); this
+is small, but it is a systematic domain gap between the two sides of the kNN search.
+
+### D9. Frame keys, not FiftyOne ids, identify frames; FiftyOne is a view of the files (Phase 3, 2026-12-08)
+
+**Decision:** every frame is identified by its path relative to the experiment dir (`frame_key`, e.g.
+`pool_frames/017/0005.png`). Embedding caches, the cluster table and the FiftyOne samples all carry it.
+The plain files are the contract for downstream code; FiftyOne is for humans.
+
+- FiftyOne datasets are `dengine__<exp>__rollouts` and `dengine__<exp>__pool`, persistent. **Re-ingest
+  overwrites** (delete and rebuild from disk), so FiftyOne never drifts from the parquet/PNG sources.
+  Re-running `embed` and `cluster` afterwards re-attaches `clip_embedding` and `cluster_id` from the caches
+  in seconds.
+- The embedding cache re-embeds a frame only if its key is new or its PNG bytes changed (sha1 digest), so
+  re-rolling an episode with the same `episode_id` cannot leave a stale embedding behind.
+- Caveat: the FiftyOne database is per user, not per worktree. Two worktrees ingesting the same experiment
+  name overwrite each other's datasets (and the samples point at one worktree's files). Use distinct
+  experiment names when ingesting from parallel checkouts.
+
+### D10. Failure clustering inputs and output (Phase 3, 2026-12-08)
+
+**Decision:**
+- **Input:** the failure frames (failed episode, `t >= t_max_coverage`) of one rollout set, by default the
+  selection rollouts of `baseline_s<train.seeds[0]>` (CLAUDE.md Phase 6: one baseline seed drives
+  selection). `analysis.failure_frame_stride` keeps steps `t_max, t_max + k, ...` of the frames the logger
+  saved; the default 1 uses every saved failure frame, since the logger already subsamples.
+- **Method:** k-means (`n_init=10`, `random_state=cfg.seed`) on L2-normalised CLIP embeddings, default
+  k = 6, a placeholder until real failures exist; HDBSCAN is available via `analysis.cluster_method`.
+  Never on the UMAP projection, which only exists for inspection.
+- **Labels:** relabelled by size (0 = largest), so ids are stable under k-means' arbitrary numbering.
+  HDBSCAN noise is -1; the Phase 5 budget allocation should ignore it.
+- **Output:** `runs/<exp>/analysis/failure_clusters.parquet` (`episode_id, run_id, seed_set, t,
+  frame_key, cluster_id`, one row per clustered frame) plus `failure_clusters.json` (parameters, per-cluster
+  frame and episode counts).

@@ -241,3 +241,68 @@ coverage 0.0 for 300 steps), which is an early example of `timeout_low`.
 Run it on the target GPU with the trained baseline:
 `uv run python -m dengine.rollout.logger --config configs/base.yaml --arm baseline --train-seed 0 --seed-set selection`.
 The local estimate at DDIM-10 on MPS is ≈ 200 × 5.6 s ≈ 19 min.
+
+---
+
+## 10. Phase 3: FiftyOne ingest, CLIP embeddings, failure clustering
+
+Measured on 2026-12-08, same Mac (MPS). fiftyone 1.22.1, fiftyone-brain 0.25.0, open-clip-torch 4.2.2,
+scikit-learn 1.9.1, umap-learn 0.6.0. Design choices: `decisions.md`, Phase 3 entries.
+
+### Pipeline
+
+```
+uv run python -m dengine.analysis.fo_ingest --config <cfgs>   # [--only pool|rollouts]  -> FiftyOne datasets
+uv run python -m dengine.analysis.embed     --config <cfgs>   # [--only pool|rollouts]  -> embeddings/<model>/<kind>.npz
+uv run python -m dengine.analysis.cluster   --config <cfgs>   # [--run-id baseline_s0]  -> analysis/failure_clusters.parquet
+```
+
+Each step is idempotent: ingest rebuilds its FiftyOne dataset from disk (pool frames already extracted are
+skipped), embed only runs the model on new or changed frames, cluster overwrites its outputs.
+
+### Real retrieval pool (smoke split, n_init = 10 → 196 pool demos)
+
+```
+uv run python -m dengine.splits --config configs/base.yaml configs/experiment/smoke.yaml   # runs/smoke/split.json
+uv run python -m dengine.analysis.fo_ingest --config configs/base.yaml configs/experiment/smoke.yaml --only pool
+uv run python -m dengine.analysis.embed     --config configs/base.yaml configs/experiment/smoke.yaml --only pool
+```
+
+| Step | Result | Wall time |
+|---|---|---|
+| Extract + ingest pool | 24,289 frames, 196 episodes (= 25,650 total − 1,361 init frames), 95 MB of PNGs | 29 s |
+| Re-ingest (frames already extracted) | same dataset rebuilt | 14 s |
+| CLIP embed, first run | 24,289 × 512 float32, ViT-B/32 on MPS, batch 64 | 114 s in the loop (≈ 214 frames/s), 121 s total |
+| CLIP embed, re-run | 0 frames embedded, all 24,289 from cache; arrays bit-identical to the first run | 14 s (hashing + FiftyOne write) |
+
+The base split (n_init = 50) has a smaller pool (156 demos, ~19.4k frames), so expect ~1.5 min. The full
+Phase 3 for a 200-episode selection rollout (≤ 60k saved frames at most) is minutes on the Mac; no GPU
+needed.
+
+### Synthetic rollouts end to end (real CLIP)
+
+Real rollouts don't exist yet (Phase 2 runs in parallel). `tests/synthetic_rollouts.py` writes
+schema-conformant `episodes.parquet` / `steps.parquet` and PNG frames: 5 selection episodes (1 success,
+2 "red" and 2 "blue" failures) plus 1 eval episode. Run through the real CLIs with `analysis.n_clusters: 2`:
+
+- ingest: 33 frames, 6 episodes, 20 failure frames;
+- embed: 33 frames with CLIP on MPS, 4.4 s;
+- cluster: 17 failure frames (selection set only; the eval episode is correctly excluded), clusters
+  {0: 13 frames / 2 episodes, 1: 4 frames / 2 episodes}; both red episodes land in one cluster and both
+  blue in the other; FiftyOne got `cluster_id` on the 17 frames, brain run `clip_umap_failures`, saved
+  views `by_episode`, `failure_frames`, `failure_clusters`.
+
+Tests: `tests/test_fo_ingest.py`, `tests/test_embed.py`, `tests/test_cluster.py` (stub embedder, no
+download). The `slow` ones (real FiftyOne DB, CLIP download, `lerobot/pusht` decoding, full
+ingest → embed → cluster → UMAP) pass locally: `uv run pytest -m slow tests/test_fo_ingest.py tests/test_embed.py tests/test_cluster.py`.
+
+### Still to do (needs real baseline failures and a human)
+
+Once Phase 2 has written `runs/<exp>/rollouts/baseline_s0/selection/`:
+
+1. Run the three commands above (without `--only`). Choose `analysis.n_clusters` by looking at the clusters
+   (try e.g. 4–8; or `cluster_method: hdbscan`) and log the final value in `decisions.md`.
+2. `uv run python -c "import fiftyone as fo; s = fo.launch_app(fo.load_dataset('dengine__<exp>__rollouts')); s.wait()"`.
+   Load the saved view `failure_clusters`, open the Embeddings panel with brain key `clip_umap_failures`,
+   colour by `cluster_id`, and browse each cluster (the `by_episode` view shows whole episodes in t order).
+3. Write a one-line description per cluster in `docs/taxonomy.md` and save screenshots under `docs/`.

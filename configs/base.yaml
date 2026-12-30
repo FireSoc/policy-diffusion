@@ -39,3 +39,14 @@ paths:
 rollout:                     # rollout logger (Phase 2); uses eval.batch_size and the eval sampler
   frame_every: 10            # save frame t when t % frame_every == 0 (1 s at 10 Hz)
   tail_every: 4              # and every 4th frame from t_max_coverage to the end (policy replans every 8)
+
+analysis:                    # Phase 3 curation (CLIP is only the curation tool, never the policy)
+  clip_model: ViT-B-32       # open_clip architecture via FiftyOne zoo "open-clip-torch" (decisions: CLIP variant)
+  clip_pretrained: openai    # open_clip weights tag
+  embed_batch_size: 64
+  device: auto               # auto -> cuda > mps > cpu
+  failure_frame_stride: 1    # cluster every k-th step from t_max_coverage on (1 = every saved frame)
+  cluster_method: kmeans     # kmeans | hdbscan, fit on CLIP embeddings (not on the UMAP projection)
+  n_clusters: 6              # kmeans only
+  hdbscan_min_cluster_size: 10   # hdbscan only
+  umap_neighbors: 15         # inspection plot only

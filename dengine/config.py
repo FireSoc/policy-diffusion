@@ -64,6 +64,21 @@ class RolloutConfig:
 
 
 @dataclass(frozen=True)
+class AnalysisConfig:
+    """Phase 3 curation: CLIP embeddings and failure clustering. CLIP is a curation tool, not the policy."""
+
+    clip_model: str = "ViT-B-32"  # open_clip architecture, loaded via the FiftyOne zoo "open-clip-torch"
+    clip_pretrained: str = "openai"  # open_clip weights tag
+    embed_batch_size: int = 64
+    device: str = "auto"
+    failure_frame_stride: int = 1  # cluster every k-th step from t_max_coverage on (1 = every saved frame)
+    cluster_method: str = "kmeans"  # kmeans | hdbscan (both on the CLIP embeddings, never on UMAP)
+    n_clusters: int = 6  # kmeans only
+    hdbscan_min_cluster_size: int = 10  # hdbscan only
+    umap_neighbors: int = 15  # inspection plot only
+
+
+@dataclass(frozen=True)
 class PathsConfig:
     runs_dir: str = "runs"
 
@@ -78,6 +93,7 @@ class ExperimentConfig:
     eval: EvalConfig = field(default_factory=EvalConfig)
     paths: PathsConfig = field(default_factory=PathsConfig)
     rollout: RolloutConfig = field(default_factory=RolloutConfig)
+    analysis: AnalysisConfig = field(default_factory=AnalysisConfig)
 
     @property
     def exp_dir(self) -> Path:
