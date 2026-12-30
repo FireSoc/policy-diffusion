@@ -62,3 +62,8 @@ heuristics:                  # failure typing (Phase 4). PROVISIONAL until set f
   stall_window: 20                # stall: this many consecutive steps with ...
   stall_action_std_px: 5.0        #   ... action spread below this and ...
   stall_block_motion_px: 2.0      #   ... block corner path length below this
+
+select:                      # data selectors (Phase 5)
+  k_neighbors: 10            # pool frames each failure frame votes for (kNN)
+  min_cluster_size: 5        # failure frames a cluster needs to be guaranteed >= 1 demo
+  frame_tolerance: 0.15      # flag arms whose added frame counts differ by more than 15%
