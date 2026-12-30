@@ -2,9 +2,14 @@
 
 Find where a Diffusion Policy fails on PushT, curate targeted training data for those failures with
 FiftyOne + CLIP, and retrain. Core claim under test: **targeted data beats the same amount of random
-data.** See `CLAUDE.md` for the full design. Results go here once Phase 7 is done.
+data.** See `CLAUDE.md` for the full design. Full write-up: [`docs/results.md`](docs/results.md).
 
-Status: Phase 0 (feasibility) — findings in `docs/feasibility.md`, decisions in `docs/decisions.md`.
+Status: Phases 0–6 are implemented and the experiment has run. Findings from Phase 0 are in
+`docs/feasibility.md`; decisions are in `docs/decisions.md`.
+
+At 100k steps with 3 seeds × 300 eval episodes, success was baseline 31.1%, random 32.6%,
+targeted_clip 35.0% and targeted_state 47.0%. targeted_state beat random by +14.4 pp
+(95% CI +10.0 to +18.9). See [`docs/results.md`](docs/results.md).
 
 ## Setup
 

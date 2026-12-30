@@ -60,3 +60,24 @@ def test_arm_rejects_non_pool_or_wrong_budget(cfg):
 def test_missing_selection_raises(cfg):
     with pytest.raises(FileNotFoundError):
         arm_episodes(cfg, "targeted_clip", make_split(cfg, 206))
+
+
+def test_checkpoint_path_and_is_step_checkpoint_complete(cfg):
+    from dengine.train import checkpoint_path, is_step_checkpoint_complete, run_dir
+
+    out = run_dir(cfg, "baseline", 0)
+    assert checkpoint_path(cfg, "baseline", 0, step=100000) == (
+        out / "checkpoints" / "100000" / "pretrained_model"
+    )
+    assert not is_step_checkpoint_complete(out, 100000)
+
+    ckpt = out / "checkpoints" / "100000"
+    (ckpt / "pretrained_model").mkdir(parents=True)
+    (ckpt / "training_state").mkdir(parents=True)
+    (ckpt / "pretrained_model" / "model.safetensors").write_bytes(b"ok")
+    (ckpt / "training_state" / "training_step.json").write_text("{}")
+    # Still False until `last` symlink reaches >= 100000
+    assert not is_step_checkpoint_complete(out, 100000)
+
+    (out / "checkpoints" / "last").symlink_to("100000")
+    assert is_step_checkpoint_complete(out, 100000)

@@ -4,6 +4,8 @@
 - Runs `lerobot-train` with the pinned PushT recipe (decisions.md D3) into
   runs/<exp>/train/<arm>/seed<k>/.
 - Resumes from the last checkpoint if a previous run was interrupted; skips if already finished.
+- Optionally stops cleanly once a target intermediate checkpoint (`stop_step`) is fully saved,
+  preserving the full `cfg.train.steps` LR schedule (e.g. 200k cosine schedule truncated at 100k).
 - Appends wall-clock and GPU-hours to runs/<exp>/compute.csv.
 
 CLI:  uv run python -m dengine.train --config configs/base.yaml --arm baseline --train-seed 0
@@ -45,9 +47,29 @@ def run_dir(cfg: ExperimentConfig, arm: str, train_seed: int) -> Path:
     return cfg.exp_dir / "train" / arm / f"seed{train_seed}"
 
 
-def checkpoint_path(cfg: ExperimentConfig, arm: str, train_seed: int) -> Path:
-    """Final policy checkpoint, loadable with make_policy / from_pretrained."""
-    return run_dir(cfg, arm, train_seed) / "checkpoints" / "last" / "pretrained_model"
+def checkpoint_path(cfg: ExperimentConfig, arm: str, train_seed: int, step: int | None = None) -> Path:
+    """Policy checkpoint directory, loadable with make_policy / from_pretrained."""
+    slot = f"{step:06d}" if step is not None else "last"
+    return run_dir(cfg, arm, train_seed) / "checkpoints" / slot / "pretrained_model"
+
+
+def is_step_checkpoint_complete(out: Path, step: int) -> bool:
+    """True iff checkpoints/<step:06d> is completely written and `last` has reached >= step.
+
+    In LeRobot's train loop, `update_last_checkpoint(checkpoint_dir)` runs only after
+    `save_checkpoint(...)` finishes, so checking both files and the `last` symlink avoids
+    stopping mid-write.
+    """
+    ckpt_dir = out / "checkpoints" / f"{step:06d}"
+    if not (ckpt_dir / "pretrained_model" / "model.safetensors").exists():
+        return False
+    if not (ckpt_dir / "training_state" / "training_step.json").exists():
+        return False
+    last_link = out / "checkpoints" / "last"
+    if not last_link.exists():
+        return False
+    resolved_name = last_link.resolve().name
+    return resolved_name.isdigit() and int(resolved_name) >= step
 
 
 def get_split(cfg: ExperimentConfig) -> Split:
@@ -92,6 +114,7 @@ def build_train_command(
         f"--dataset.root={dataset_root}",
         "--env.type=pusht",
         "--eval_steps=0",  # we evaluate with our own runner, on fixed seeds, after training
+        "--env_eval_freq=0",  # disable periodic sim evals during training (LeRobot 0.7 default is 20000)
         f"--steps={t.steps}",
         f"--batch_size={t.batch_size}",
         f"--num_workers={t.num_workers}",
@@ -124,12 +147,75 @@ def log_compute(cfg: ExperimentConfig, row: dict) -> None:
         w.writerow(row)
 
 
-def train(cfg: ExperimentConfig, arm: str, train_seed: int, device: str = "auto") -> Path:
-    """Train one (arm, seed). Returns the final checkpoint path."""
+def _run_until_stop_step(cmd: list[str], out: Path, stop_step: int, poll_s: float = 5.0) -> None:
+    """Run `lerobot-train` and terminate it cleanly once checkpoints/<stop_step:06d> is saved."""
+    proc = subprocess.Popen(cmd)
+    try:
+        while True:
+            rc = proc.poll()
+            if is_step_checkpoint_complete(out, stop_step):
+                if rc is None:
+                    print(
+                        f"[train] checkpoint {stop_step:06d} complete in {out}; terminating lerobot-train cleanly",
+                        flush=True,
+                    )
+                    time.sleep(2.0)
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=20.0)
+                    except subprocess.TimeoutExpired:
+                        print("[train] SIGTERM timed out; sending SIGKILL", flush=True)
+                        proc.kill()
+                        proc.wait()
+                return
+            if rc is not None:
+                if rc != 0:
+                    raise subprocess.CalledProcessError(rc, cmd)
+                if not is_step_checkpoint_complete(out, stop_step):
+                    raise RuntimeError(
+                        f"lerobot-train exited 0 before checkpoint {stop_step:06d} was complete in {out}"
+                    )
+                return
+            time.sleep(poll_s)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+def train(
+    cfg: ExperimentConfig,
+    arm: str,
+    train_seed: int,
+    device: str = "auto",
+    stop_step: int | None = None,
+) -> Path:
+    """Train one (arm, seed). Returns the final (or `stop_step`) checkpoint path."""
     device = resolve_device(device if device != "auto" else cfg.train.device)
     out = run_dir(cfg, arm, train_seed)
     done_marker = out / "done.json"
-    if done_marker.exists():
+
+    if stop_step is not None:
+        if is_step_checkpoint_complete(out, stop_step):
+            print(f"[train] {out} already has complete checkpoint {stop_step:06d}; skipping")
+            if not done_marker.exists():
+                done_marker.write_text(
+                    json.dumps(
+                        {
+                            "config_hash": cfg.hash(),
+                            "stop_step": stop_step,
+                            "schedule_steps": cfg.train.steps,
+                            "truncated_schedule": stop_step < cfg.train.steps,
+                            "reused_existing_checkpoint": True,
+                        }
+                    )
+                )
+            return checkpoint_path(cfg, arm, train_seed, step=stop_step)
+    elif done_marker.exists():
         print(f"[train] {out} already finished; skipping")
         return checkpoint_path(cfg, arm, train_seed)
 
@@ -152,9 +238,13 @@ def train(cfg: ExperimentConfig, arm: str, train_seed: int, device: str = "auto"
     out.parent.mkdir(parents=True, exist_ok=True)
     started = datetime.now(UTC).isoformat(timespec="seconds")
     t0 = time.time()
-    subprocess.run(cmd, check=True)
+    if stop_step is not None and stop_step < cfg.train.steps:
+        _run_until_stop_step(cmd, out, stop_step)
+    else:
+        subprocess.run(cmd, check=True)
     wall = time.time() - t0
 
+    effective_steps = stop_step if stop_step is not None else cfg.train.steps
     n_gpus = 1 if device == "cuda" else 0
     log_compute(
         cfg,
@@ -166,22 +256,23 @@ def train(cfg: ExperimentConfig, arm: str, train_seed: int, device: str = "auto"
             "device": device,
             "gpu": gpu_name(device),
             "n_gpus": n_gpus,
-            "steps": cfg.train.steps,
+            "steps": effective_steps,
             "wall_s": round(wall, 1),
             "gpu_hours": round(wall * n_gpus / 3600, 3),
         },
     )
-    done_marker.write_text(
-        json.dumps(
-            {
-                "config_hash": cfg.hash(),
-                "episodes": list(info.episodes),
-                "n_frames": info.n_frames,
-                "wall_s": round(wall, 1),
-            }
-        )
-    )
-    return checkpoint_path(cfg, arm, train_seed)
+    done_payload = {
+        "config_hash": cfg.hash(),
+        "episodes": list(info.episodes),
+        "n_frames": info.n_frames,
+        "wall_s": round(wall, 1),
+        "schedule_steps": cfg.train.steps,
+    }
+    if stop_step is not None:
+        done_payload["stop_step"] = stop_step
+        done_payload["truncated_schedule"] = stop_step < cfg.train.steps
+    done_marker.write_text(json.dumps(done_payload))
+    return checkpoint_path(cfg, arm, train_seed, step=stop_step)
 
 
 def main():
@@ -190,11 +281,17 @@ def main():
     ap.add_argument("--arm", default="baseline", choices=ARMS)
     ap.add_argument("--train-seed", type=int, default=None, help="default: every seed in train.seeds")
     ap.add_argument("--device", default="auto")
+    ap.add_argument(
+        "--stop-step",
+        type=int,
+        default=None,
+        help="stop cleanly once checkpoints/<stop-step:06d> is saved (preserves cfg.train.steps LR schedule)",
+    )
     args = ap.parse_args()
     cfg = load_config(*args.config)
     seeds = [args.train_seed] if args.train_seed is not None else list(cfg.train.seeds)
     for s in seeds:
-        ckpt = train(cfg, args.arm, s, args.device)
+        ckpt = train(cfg, args.arm, s, args.device, stop_step=args.stop_step)
         print(f"[train] checkpoint: {ckpt}")
     return 0
 
