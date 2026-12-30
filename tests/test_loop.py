@@ -83,3 +83,27 @@ def test_summarize_experiment_writes_json_csv_md(tmp_path):
     md_text = md_path.read_text()
     assert "baseline" in md_text and "random" in md_text
     assert render_markdown(res)
+
+
+def test_summarize_experiment_step_100k_and_docs_out(tmp_path):
+    cfg = load_config("configs/base.yaml", "configs/experiment/smoke.yaml")
+    cfg = replace(cfg, paths=replace(cfg.paths, runs_dir=str(tmp_path)))
+    p = eval_episodes_path(cfg, "baseline", 0, seed_set="eval", step=100000)
+    assert "_step100000/" in str(p)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    df = pd.DataFrame(
+        {
+            "env_seed": list(range(100000, 100010)),
+            "success": [True] * 4 + [False] * 6,
+            "max_coverage": [0.97] * 4 + [0.65] * 6,
+        }
+    )
+    df.to_parquet(p, index=False)
+    docs_out = tmp_path / "docs" / "results.md"
+    res = summarize_experiment(cfg, arms=("baseline",), seed_set="eval", step=100000, docs_out=docs_out)
+    assert res["train_step"] == 100000
+    assert docs_out.exists()
+    text = docs_out.read_text()
+    assert "truncated" in text.lower()
+    assert "billing outage" in text.lower()
+    assert "hand-label" in text.lower()

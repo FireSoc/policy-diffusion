@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Autonomous experiment driver for the remaining Policy Diffusion runs.
+"""Autonomous experiment driver for the 100k-step Policy Diffusion experiment.
 
 Designed to run unsupervised inside tmux session `driver`, logging to ~/driver.log.
 Every step is idempotent and skips completed work so it can be re-run safely after a crash.
+
+Plan (updated 2026-12-30 after billing outage):
+- Keep the pinned 200k-step PushT recipe/LR schedule, stopping cleanly at step 100,000.
+- Reuse baseline s0 & s1 100k checkpoints (and random s0's 50k checkpoint, resuming to 100k).
+- Archive old 200k-driven selection artifacts to runs/base/archive_200k/ for reference.
+- Redo selection rollouts, analysis, and selectors from baseline s0's 100k checkpoint.
+- Run one training job at a time (MAX_CONCURRENT_TRAINS = 1) in priority order, evaluating
+  each 100k checkpoint immediately and regenerating docs/results.md after every eval.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
+import shutil
 import subprocess
 import sys
 import time
@@ -19,25 +27,25 @@ from pathlib import Path
 from dengine.analysis.report import eval_episodes_path
 from dengine.config import load_config
 from dengine.data.schema import make_run_id, rollout_dir
-from dengine.train import run_dir
+from dengine.train import is_step_checkpoint_complete, run_dir
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 CONFIGS = ["configs/base.yaml"]
 DEVICE = "cuda"
-MAX_CONCURRENT_TRAINS = 2
-POLL_INTERVAL_S = 15
+TARGET_STEP = 100000
+DOCS_RESULTS = REPO_DIR / "docs" / "results.md"
 
-# Priority queue of remaining training runs (baseline seed0 & seed1 are already running externally).
+# Priority queue of training runs (one at a time).
 TRAIN_QUEUE: list[tuple[str, int]] = [
     ("random", 0),
-    ("targeted_clip", 0),
     ("random", 1),
+    ("targeted_clip", 0),
     ("targeted_clip", 1),
-    ("targeted_state", 0),
     ("baseline", 2),
-    ("targeted_state", 1),
+    ("targeted_state", 0),
     ("random", 2),
     ("targeted_clip", 2),
+    ("targeted_state", 1),
     ("targeted_state", 2),
 ]
 
@@ -47,13 +55,11 @@ ALL_EVAL_TARGETS: list[tuple[str, int]] = [
     *TRAIN_QUEUE,
 ]
 
-_OUTPUT_DIR_RE = re.compile(r"--output_dir=(\S+)")
-
 
 def now_str() -> str:
     utc = datetime.now(UTC)
-    cairo = utc.astimezone(timezone(timedelta(hours=2)))
-    return f"{cairo.strftime('%Y-%m-%d %H:%M:%S UTC+2')} ({utc.strftime('%H:%M:%S UTC')})"
+    pst = utc.astimezone(timezone(timedelta(hours=-8)))
+    return f"{pst.strftime('%Y-%m-%d %H:%M:%S PST')} ({utc.strftime('%H:%M:%S UTC')})"
 
 
 def log(msg: str) -> None:
@@ -89,40 +95,12 @@ def tail_file(path: Path, n: int = 25) -> str:
         return f"(failed to read log: {exc})"
 
 
-def running_lerobot_output_dirs() -> set[str]:
-    """Return --output_dir values for all currently running lerobot-train processes."""
-    out = subprocess.run(
-        ["ps", "-eo", "args"],
-        capture_output=True,
-        text=True,
-        check=False,
-    ).stdout
-    dirs: set[str] = set()
-    for line in out.splitlines():
-        if "lerobot-train" not in line:
-            continue
-        m = _OUTPUT_DIR_RE.search(line)
-        if m:
-            dirs.add(m.group(1).rstrip("/"))
-    return dirs
-
-
-def train_rel_dir(cfg, arm: str, seed: int) -> str:
-    return str(run_dir(cfg, arm, seed)).rstrip("/")
-
-
 def is_train_done(cfg, arm: str, seed: int) -> bool:
-    return (run_dir(cfg, arm, seed) / "done.json").exists()
+    return is_step_checkpoint_complete(run_dir(cfg, arm, seed), TARGET_STEP)
 
 
 def is_eval_done(cfg, arm: str, seed: int) -> bool:
-    return eval_episodes_path(cfg, arm, seed, "eval").exists()
-
-
-def dataset_ready(cfg, arm: str) -> bool:
-    if arm == "baseline":
-        return (cfg.exp_dir / "datasets" / "baseline" / "meta" / "info.json").exists()
-    return (cfg.exp_dir / "datasets" / arm / "meta" / "info.json").exists()
+    return eval_episodes_path(cfg, arm, seed, "eval", step=TARGET_STEP).exists()
 
 
 def save_status(status_path: Path, state: dict) -> None:
@@ -133,9 +111,62 @@ def save_status(status_path: Path, state: dict) -> None:
     tmp.replace(status_path)
 
 
+def archive_200k_selection_artifacts(cfg) -> None:
+    """Move 200k-driven selection/analysis/rollout artifacts into runs/base/archive_200k/ once.
+
+    Preserves pool.npz and demo_states__*.parquet (which do not depend on the baseline checkpoint).
+    """
+    archive_dir = cfg.exp_dir / "archive_200k"
+    marker = archive_dir / "ARCHIVED_FROM_200K.txt"
+    if marker.exists():
+        log(f"200k selection archive already present at {archive_dir}; skipping archive step.")
+        return
+
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("rollouts", "frames", "selections"):
+        src = cfg.exp_dir / name
+        dst = archive_dir / name
+        if src.exists() and not dst.exists():
+            shutil.move(str(src), str(dst))
+            log(f"Archived {src} -> {dst}")
+
+    emb_rollouts = cfg.exp_dir / "embeddings" / "open_clip__ViT-B-32__openai" / "rollouts.npz"
+    if emb_rollouts.exists():
+        dst = archive_dir / "rollouts_embeddings.npz"
+        shutil.move(str(emb_rollouts), str(dst))
+        log(f"Archived {emb_rollouts} -> {dst} (kept pool.npz)")
+
+    analysis_src = cfg.exp_dir / "analysis"
+    analysis_dst = archive_dir / "analysis"
+    if analysis_src.exists():
+        analysis_dst.mkdir(parents=True, exist_ok=True)
+        for item in analysis_src.iterdir():
+            if item.name.startswith("demo_states__"):
+                continue  # dataset-only cache, keep in place
+            shutil.move(str(item), str(analysis_dst / item.name))
+            log(f"Archived {item} -> {analysis_dst / item.name}")
+
+    marker.write_text(
+        f"Archived 200k-driven selection artifacts on {now_str()} before re-running selection on baseline s0 step 100000.\n"
+    )
+    log(f"Wrote archive marker {marker}")
+
+
 def run_report(log_dir: Path) -> None:
     rc = run_cmd(
-        [sys.executable, "-m", "dengine.analysis.report", "--config", *CONFIGS, "--seed-set", "eval"],
+        [
+            sys.executable,
+            "-m",
+            "dengine.analysis.report",
+            "--config",
+            *CONFIGS,
+            "--seed-set",
+            "eval",
+            "--step",
+            str(TARGET_STEP),
+            "--docs-out",
+            str(DOCS_RESULTS),
+        ],
         log_file=log_dir / "report.log",
         label="report",
     )
@@ -151,7 +182,7 @@ def run_eval_if_needed(cfg, arm: str, seed: int, log_dir: Path, state: dict, sta
         return True
     if key in state["evals_failed"]:
         return False
-    eval_log = log_dir / f"eval_{arm}_s{seed}.log"
+    eval_log = log_dir / f"eval_{arm}_s{seed}_100k.log"
     state["current_eval"] = key
     save_status(status_path, state)
     rc = run_cmd(
@@ -167,11 +198,13 @@ def run_eval_if_needed(cfg, arm: str, seed: int, log_dir: Path, state: dict, sta
             str(seed),
             "--seed-set",
             "eval",
+            "--step",
+            str(TARGET_STEP),
             "--device",
             DEVICE,
         ],
         log_file=eval_log,
-        label=f"eval {key}",
+        label=f"eval {key} @ {TARGET_STEP}",
     )
     state["current_eval"] = None
     if rc == 0 and is_eval_done(cfg, arm, seed):
@@ -198,78 +231,60 @@ def main() -> int:
 
     state: dict = {
         "stage": "init",
+        "target_step": TARGET_STEP,
+        "schedule_steps": cfg.train.steps,
         "started_at": now_str(),
-        "active_trains": [],
-        "external_trains": [],
+        "current_train": None,
+        "current_eval": None,
         "trains_completed": [],
         "trains_failed": {},
         "evals_completed": [],
         "evals_failed": {},
-        "current_eval": None,
         "selection_done": False,
+        "random_selection_unchanged": None,
+        "pending_trains": [],
     }
+    for arm, seed in ALL_EVAL_TARGETS:
+        if is_train_done(cfg, arm, seed):
+            state["trains_completed"].append(f"{arm}_s{seed}")
+        if is_eval_done(cfg, arm, seed):
+            state["evals_completed"].append(f"{arm}_s{seed}")
+    state["pending_trains"] = [f"{a}_s{s}" for a, s in TRAIN_QUEUE if not is_train_done(cfg, a, s)]
     save_status(status_path, state)
-    log("=== Policy Diffusion Autonomous Driver Started ===")
+    log(
+        f"=== Policy Diffusion Autonomous Driver Started (target_step={TARGET_STEP}, schedule={cfg.train.steps}) ==="
+    )
 
     # ------------------------------------------------------------------
-    # STEP 1: Wait for baseline seed 0, then evaluate it on 300 eval seeds
+    # STEP 0: Archive 200k-driven selection artifacts for reference
     # ------------------------------------------------------------------
-    state["stage"] = "wait_baseline_s0"
+    state["stage"] = "archive_200k"
     save_status(status_path, state)
-    b0_dir = train_rel_dir(cfg, "baseline", 0)
-    last_hb = 0.0
-    while True:
-        running = running_lerobot_output_dirs()
-        b0_running = any(d.endswith("train/baseline/seed0") for d in running)
-        if is_train_done(cfg, "baseline", 0) and not b0_running:
-            log("Baseline seed 0 training is complete (done.json present).")
-            break
-        if not b0_running and not is_train_done(cfg, "baseline", 0):
-            log(
-                "WARNING: baseline seed 0 is not running and done.json is missing; resuming via dengine.train..."
-            )
-            rc = run_cmd(
-                [
-                    sys.executable,
-                    "-m",
-                    "dengine.train",
-                    "--config",
-                    *CONFIGS,
-                    "--arm",
-                    "baseline",
-                    "--train-seed",
-                    "0",
-                    "--device",
-                    DEVICE,
-                ],
-                log_file=log_dir / "train_baseline_s0_resume.log",
-                label="resume baseline_s0",
-            )
-            if rc != 0 or not is_train_done(cfg, "baseline", 0):
-                log(f"FATAL: baseline seed 0 failed to complete (exit={rc}). Cannot run selection.")
-                state["stage"] = "failed_baseline_s0"
-                save_status(status_path, state)
-                return 1
-            break
-        now_t = time.monotonic()
-        if now_t - last_hb >= 120:
-            log(f"Waiting for baseline seed 0 ({b0_dir})... active lerobot-train dirs: {sorted(running)}")
-            last_hb = now_t
-        time.sleep(20)
-
-    state["stage"] = "eval_baseline_s0"
-    save_status(status_path, state)
-    run_eval_if_needed(cfg, "baseline", 0, log_dir, state, status_path)
+    archive_200k_selection_artifacts(cfg)
 
     # ------------------------------------------------------------------
-    # STEP 2: Selection rollouts (200 seeds) + Analysis (ingest, embed, cluster, heuristics, agreement)
+    # STEP 1: Evaluate baseline s0 and s1 at their 100k checkpoints
     # ------------------------------------------------------------------
-    state["stage"] = "selection_rollouts"
+    state["stage"] = "eval_baseline_100k"
+    save_status(status_path, state)
+    for bseed in (0, 1):
+        if not is_train_done(cfg, "baseline", bseed):
+            log(f"FATAL: baseline seed {bseed} missing complete checkpoint {TARGET_STEP:06d}")
+            state["stage"] = f"missing_baseline_s{bseed}_100k"
+            save_status(status_path, state)
+            return 1
+        run_eval_if_needed(cfg, "baseline", bseed, log_dir, state, status_path)
+    run_report(log_dir)
+
+    # ------------------------------------------------------------------
+    # STEP 2: Redo selection rollouts, analysis, and selectors on baseline s0 @ 100k
+    # ------------------------------------------------------------------
+    state["stage"] = "selection_rollouts_100k"
     save_status(status_path, state)
     run_id = make_run_id("baseline", 0)
     sel_rdir = rollout_dir(cfg.exp_dir, run_id, "selection")
     if (sel_rdir / "episodes.parquet").exists() and (sel_rdir / "steps.parquet").exists():
-        log(f"Selection rollouts already present at {sel_rdir}; skipping.")
+        log(f"100k selection rollouts already present at {sel_rdir}; skipping.")
     else:
         rc = run_cmd(
             [
@@ -282,26 +297,29 @@ def main() -> int:
                 "selection_rollouts",
                 "--selection-seed",
                 "0",
+                "--step",
+                str(TARGET_STEP),
                 "--device",
                 DEVICE,
             ],
-            log_file=log_dir / "selection_rollouts.log",
-            label="selection_rollouts",
+            log_file=log_dir / "selection_rollouts_100k.log",
+            label="selection_rollouts @ 100k",
         )
         if rc != 0:
             log(
-                f"FATAL: selection_rollouts failed (exit={rc}). Tail:\n{tail_file(log_dir / 'selection_rollouts.log')}"
+                f"FATAL: selection_rollouts failed (exit={rc}). Tail:\n"
+                f"{tail_file(log_dir / 'selection_rollouts_100k.log')}"
             )
             state["stage"] = "failed_selection_rollouts"
             save_status(status_path, state)
             return 1
 
-    state["stage"] = "analyze"
+    state["stage"] = "analyze_100k"
     save_status(status_path, state)
     analysis_summary = cfg.exp_dir / "analysis" / "analysis_summary.json"
     clusters_pq = cfg.exp_dir / "analysis" / "failure_clusters.parquet"
     if analysis_summary.exists() and clusters_pq.exists():
-        log("Analysis artifacts (failure_clusters.parquet + analysis_summary.json) already exist; skipping.")
+        log("100k analysis artifacts already exist; skipping.")
     else:
         rc = run_cmd(
             [
@@ -315,26 +333,23 @@ def main() -> int:
                 "--selection-seed",
                 "0",
             ],
-            log_file=log_dir / "analyze.log",
-            label="analyze",
+            log_file=log_dir / "analyze_100k.log",
+            label="analyze @ 100k",
         )
         if rc != 0:
-            log(f"FATAL: analyze failed (exit={rc}). Tail:\n{tail_file(log_dir / 'analyze.log')}")
+            log(f"FATAL: analyze failed (exit={rc}). Tail:\n{tail_file(log_dir / 'analyze_100k.log')}")
             state["stage"] = "failed_analyze"
             save_status(status_path, state)
             return 1
 
-    # ------------------------------------------------------------------
-    # STEP 3: Selectors (random, targeted_clip, targeted_state) with B=25
-    # ------------------------------------------------------------------
-    state["stage"] = "select"
+    state["stage"] = "select_100k"
     save_status(status_path, state)
     sel_dir = cfg.exp_dir / "selections"
     required_sel = [
         sel_dir / f"{name}.json" for name in ("random", "targeted_clip", "targeted_state", "summary")
     ]
     if all(p.exists() for p in required_sel):
-        log("All selection JSONs already exist; skipping selector step.")
+        log("100k selection JSONs already exist; skipping selector step.")
     else:
         rc = run_cmd(
             [
@@ -348,92 +363,51 @@ def main() -> int:
                 "--seed-set",
                 "selection",
             ],
-            log_file=log_dir / "select.log",
-            label="select",
+            log_file=log_dir / "select_100k.log",
+            label="select @ 100k",
         )
         if rc != 0:
-            log(f"FATAL: selection failed (exit={rc}). Tail:\n{tail_file(log_dir / 'select.log')}")
+            log(f"FATAL: selection failed (exit={rc}). Tail:\n{tail_file(log_dir / 'select_100k.log')}")
             state["stage"] = "failed_select"
             save_status(status_path, state)
             return 1
+
+    # Verify random selection is unchanged vs 200k archive (so random s0 can safely resume from 50k)
+    old_rand = cfg.exp_dir / "archive_200k" / "selections" / "random.json"
+    new_rand = sel_dir / "random.json"
+    if old_rand.exists() and new_rand.exists():
+        old_ids = json.loads(old_rand.read_text())["episode_ids"]
+        new_ids = json.loads(new_rand.read_text())["episode_ids"]
+        same = old_ids == new_ids
+        state["random_selection_unchanged"] = same
+        log(f"Random selection identical to 200k archive: {same}")
+        if not same:
+            log("FATAL: random selection changed unexpectedly; cannot resume random_s0 from 50k!")
+            state["stage"] = "failed_random_mismatch"
+            save_status(status_path, state)
+            return 1
+
     state["selection_done"] = True
-    log(f"Selection summary:\n{(sel_dir / 'summary.json').read_text()}")
+    log(f"100k Selection summary:\n{(sel_dir / 'summary.json').read_text()}")
     save_status(status_path, state)
 
     # ------------------------------------------------------------------
-    # STEP 4: Managed GPU Training + Eval Scheduler (max 2 concurrent trainings)
+    # STEP 3: Sequential training (1 at a time) + immediate 100k eval
     # ------------------------------------------------------------------
     state["stage"] = "train_and_eval_queue"
-    pending: list[tuple[str, int]] = [
-        (arm, seed) for arm, seed in TRAIN_QUEUE if not is_train_done(cfg, arm, seed)
-    ]
-    for arm, seed in ALL_EVAL_TARGETS:
-        if is_train_done(cfg, arm, seed):
-            key = f"{arm}_s{seed}"
-            if key not in state["trains_completed"]:
-                state["trains_completed"].append(key)
+    save_status(status_path, state)
 
-    active: list[tuple[str, int, subprocess.Popen, object, Path]] = []
-    last_hb = 0.0
+    for idx, (arm, seed) in enumerate(TRAIN_QUEUE):
+        key = f"{arm}_s{seed}"
+        state["pending_trains"] = [f"{a}_s{s}" for a, s in TRAIN_QUEUE[idx:] if not is_train_done(cfg, a, s)]
+        save_status(status_path, state)
 
-    while True:
-        # 4a. Reap finished own training processes
-        still_active = []
-        for arm, seed, proc, lf, lpath in active:
-            rc = proc.poll()
-            if rc is None:
-                still_active.append((arm, seed, proc, lf, lpath))
-            else:
-                lf.close()
-                key = f"{arm}_s{seed}"
-                if rc == 0 and is_train_done(cfg, arm, seed):
-                    log(f"TRAIN DONE: {key} (exit=0)")
-                    if key not in state["trains_completed"]:
-                        state["trains_completed"].append(key)
-                else:
-                    log(f"TRAIN FAILED: {key} (exit={rc}). Tail:\n{tail_file(lpath)}")
-                    state["trains_failed"][key] = {"exit_code": rc, "at": now_str()}
-        active = still_active
-
-        # 4b. Identify external lerobot-train processes (e.g. baseline seed 1 in its own tmux)
-        running_dirs = running_lerobot_output_dirs()
-        own_suffixes = {f"train/{arm}/seed{seed}" for arm, seed, _, _, _ in active}
-        external_dirs = sorted(d for d in running_dirs if not any(d.endswith(sfx) for sfx in own_suffixes))
-
-        # 4c. Evaluate any completed training that hasn't been evaluated yet
-        for arm, seed in ALL_EVAL_TARGETS:
-            sfx = f"train/{arm}/seed{seed}"
-            is_running = any(d.endswith(sfx) for d in running_dirs)
-            if is_train_done(cfg, arm, seed) and not is_running and not is_eval_done(cfg, arm, seed):
-                key = f"{arm}_s{seed}"
-                if key not in state["trains_completed"]:
-                    state["trains_completed"].append(key)
-                if key not in state["evals_failed"]:
-                    run_eval_if_needed(cfg, arm, seed, log_dir, state, status_path)
-
-        # 4d. Launch new training jobs up to MAX_CONCURRENT_TRAINS (including external ones)
-        running_dirs = running_lerobot_output_dirs()
-        own_suffixes = {f"train/{arm}/seed{seed}" for arm, seed, _, _, _ in active}
-        external_dirs = sorted(d for d in running_dirs if not any(d.endswith(sfx) for sfx in own_suffixes))
-        total_active = len(active) + len(external_dirs)
-
-        while pending and total_active < MAX_CONCURRENT_TRAINS:
-            launched_idx = None
-            active_arms = {a for a, _, _, _, _ in active}
-            for idx, (arm, seed) in enumerate(pending):
-                if is_train_done(cfg, arm, seed):
-                    launched_idx = idx
-                    break
-                sfx = f"train/{arm}/seed{seed}"
-                if any(d.endswith(sfx) for d in running_dirs):
-                    # Already running externally
-                    continue
-                if arm in active_arms and not dataset_ready(cfg, arm):
-                    # Avoid two seeds of the same arm racing to build the LeRobot subset
-                    continue
-                lpath = log_dir / f"train_{arm}_s{seed}.log"
-                lf = open(lpath, "a")
-                cmd = [
+        if not is_train_done(cfg, arm, seed):
+            state["current_train"] = key
+            save_status(status_path, state)
+            lpath = log_dir / f"train_{arm}_s{seed}_100k.log"
+            rc = run_cmd(
+                [
                     sys.executable,
                     "-m",
                     "dengine.train",
@@ -445,42 +419,32 @@ def main() -> int:
                     str(seed),
                     "--device",
                     DEVICE,
-                ]
-                lf.write(f"\n=== {now_str()} | {' '.join(cmd)} ===\n")
-                lf.flush()
-                log(
-                    f"LAUNCH TRAIN: {arm}_s{seed} -> {lpath} (active={total_active + 1}/{MAX_CONCURRENT_TRAINS})"
-                )
-                proc = subprocess.Popen(cmd, cwd=REPO_DIR, stdout=lf, stderr=subprocess.STDOUT)
-                active.append((arm, seed, proc, lf, lpath))
-                total_active += 1
-                launched_idx = idx
-                break
-            if launched_idx is None:
-                break
-            pending.pop(launched_idx)
-
-        state["active_trains"] = [f"{a}_s{s}" for a, s, _, _, _ in active]
-        state["external_trains"] = external_dirs
-        state["pending_trains"] = [f"{a}_s{s}" for a, s in pending]
-        save_status(status_path, state)
-
-        # Exit condition: nothing pending, nothing active, no external baseline_s1 still running
-        b1_running = any(d.endswith("train/baseline/seed1") for d in external_dirs)
-        if not pending and not active and not b1_running:
-            break
-
-        now_t = time.monotonic()
-        if now_t - last_hb >= 300:
-            log(
-                f"HEARTBEAT: active={state['active_trains']} external={external_dirs} "
-                f"pending={len(pending)} evals_done={len(state['evals_completed'])}"
+                    "--stop-step",
+                    str(TARGET_STEP),
+                ],
+                log_file=lpath,
+                label=f"train {key} -> {TARGET_STEP}",
             )
-            last_hb = now_t
-        time.sleep(POLL_INTERVAL_S)
+            state["current_train"] = None
+            if rc == 0 and is_train_done(cfg, arm, seed):
+                log(f"TRAIN DONE: {key} @ {TARGET_STEP}")
+                if key not in state["trains_completed"]:
+                    state["trains_completed"].append(key)
+            else:
+                log(f"TRAIN FAILED: {key} (exit={rc}). Tail:\n{tail_file(lpath)}")
+                state["trains_failed"][key] = {"exit_code": rc, "at": now_str()}
+                save_status(status_path, state)
+                continue
+        else:
+            if key not in state["trains_completed"]:
+                state["trains_completed"].append(key)
+
+        run_eval_if_needed(cfg, arm, seed, log_dir, state, status_path)
+
+    state["pending_trains"] = []
 
     # ------------------------------------------------------------------
-    # STEP 5: Final report pass
+    # STEP 4: Final report pass
     # ------------------------------------------------------------------
     state["stage"] = "final_report"
     save_status(status_path, state)

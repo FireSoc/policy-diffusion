@@ -49,10 +49,11 @@ def run_training_queue(
     cfg: ExperimentConfig,
     jobs: list[tuple[str, int]],
     *,
-    concurrency: int = 2,
+    concurrency: int = 1,
     device: str = "auto",
     eval_after: bool = True,
     log_dir: Path | None = None,
+    stop_step: int | None = None,
 ) -> list[tuple[str, int, int]]:
     pending = [(arm, seed) for arm, seed in jobs if not (run_dir(cfg, arm, seed) / "done.json").exists()]
     if not pending:
@@ -78,6 +79,8 @@ def run_training_queue(
                 "--device",
                 device,
             ]
+            if stop_step is not None:
+                cmd.extend(["--stop-step", str(stop_step)])
             lpath = log_dir / f"train_{arm}_s{seed}.log"
             lf = open(lpath, "a")
             print(f"[loop] launching train {arm} seed{seed} -> {lpath}", flush=True)
@@ -95,21 +98,27 @@ def run_training_queue(
                 print(f"[loop] finished train {arm} seed{seed} (exit={rc})", flush=True)
                 if rc != 0:
                     raise RuntimeError(f"Training failed for {arm} seed{seed} with exit code {rc}")
-                if eval_after and not eval_episodes_path(cfg, arm, seed, "eval").exists():
+                if eval_after and not eval_episodes_path(cfg, arm, seed, "eval", step=stop_step).exists():
                     print(f"[loop] evaluating {arm} seed{seed} on eval seeds...", flush=True)
-                    eval_arm_seed(cfg, arm, seed, seed_set="eval", device=device)
+                    eval_arm_seed(cfg, arm, seed, seed_set="eval", device=device, step=stop_step)
         active = still_active
     return results
 
 
-def run_selection_rollouts(cfg: ExperimentConfig, baseline_seed: int = 0, device: str = "auto") -> Path:
+def run_selection_rollouts(
+    cfg: ExperimentConfig,
+    baseline_seed: int = 0,
+    device: str = "auto",
+    step: int | None = None,
+) -> Path:
     run_id = make_run_id("baseline", baseline_seed)
     rdir = rollout_dir(cfg.exp_dir, run_id, "selection")
     if (rdir / "episodes.parquet").exists() and (rdir / "steps.parquet").exists():
         print(f"[loop] selection rollouts already exist at {rdir}; skipping")
         return rdir
     split = get_split(cfg)
-    ckpt = checkpoint_path(cfg, "baseline", baseline_seed)
+    ckpt = checkpoint_path(cfg, "baseline", baseline_seed, step=step)
+    print(f"[loop] selection rollouts using checkpoint: {ckpt}", flush=True)
     dev = resolve_device(device if device != "auto" else cfg.train.device)
     log_rollouts(
         cfg,
@@ -168,16 +177,20 @@ def run_analysis(cfg: ExperimentConfig, baseline_seed: int = 0) -> dict:
 
 
 def run_eval_all(
-    cfg: ExperimentConfig, arms: list[str], device: str = "auto", seed_set: str = "eval"
+    cfg: ExperimentConfig,
+    arms: list[str],
+    device: str = "auto",
+    seed_set: str = "eval",
+    step: int | None = None,
 ) -> None:
     for arm in arms:
         for s in cfg.train.seeds:
             if not (run_dir(cfg, arm, s) / "done.json").exists():
                 continue
-            if eval_episodes_path(cfg, arm, s, seed_set).exists():
+            if eval_episodes_path(cfg, arm, s, seed_set, step=step).exists():
                 continue
             print(f"[loop] evaluating {arm} seed{s} on {seed_set} seeds...", flush=True)
-            eval_arm_seed(cfg, arm, s, seed_set=seed_set, device=device)
+            eval_arm_seed(cfg, arm, s, seed_set=seed_set, device=device, step=step)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -186,7 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--stage", default="all", choices=["all", *STAGES])
     ap.add_argument("--arms", nargs="+", default=list(ARMS), choices=ARMS)
     ap.add_argument("--selection-seed", type=int, default=0)
-    ap.add_argument("--concurrency", type=int, default=2)
+    ap.add_argument("--step", type=int, default=None, help="intermediate checkpoint step (e.g. 100000)")
+    ap.add_argument("--concurrency", type=int, default=1)
     ap.add_argument("--interleave", action="store_true", default=True)
     ap.add_argument("--no-interleave", dest="interleave", action="store_false")
     ap.add_argument("--device", default="auto")
@@ -199,9 +213,11 @@ def main(argv: list[str] | None = None) -> int:
             get_split(cfg)
         elif st == "train_baseline":
             jobs = build_train_jobs(["baseline"], list(cfg.train.seeds), interleave=False)
-            run_training_queue(args.config, cfg, jobs, concurrency=args.concurrency, device=args.device)
+            run_training_queue(
+                args.config, cfg, jobs, concurrency=args.concurrency, device=args.device, stop_step=args.step
+            )
         elif st == "selection_rollouts":
-            run_selection_rollouts(cfg, baseline_seed=args.selection_seed, device=args.device)
+            run_selection_rollouts(cfg, baseline_seed=args.selection_seed, device=args.device, step=args.step)
         elif st == "analyze":
             run_analysis(cfg, baseline_seed=args.selection_seed)
         elif st == "select":
@@ -209,11 +225,13 @@ def main(argv: list[str] | None = None) -> int:
         elif st == "train_arms":
             non_base = [a for a in args.arms if a != "baseline"]
             jobs = build_train_jobs(non_base, list(cfg.train.seeds), interleave=args.interleave)
-            run_training_queue(args.config, cfg, jobs, concurrency=args.concurrency, device=args.device)
+            run_training_queue(
+                args.config, cfg, jobs, concurrency=args.concurrency, device=args.device, stop_step=args.step
+            )
         elif st == "eval_all":
-            run_eval_all(cfg, list(args.arms), device=args.device)
+            run_eval_all(cfg, list(args.arms), device=args.device, step=args.step)
         elif st == "report":
-            summarize_experiment(cfg, arms=tuple(args.arms))
+            summarize_experiment(cfg, arms=tuple(args.arms), step=args.step)
     return 0
 
 
