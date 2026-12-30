@@ -10,7 +10,9 @@ are identical: the 96x96 image and the pusher position only.
 finished keeps contributing its last observation (its action is ignored) until the batch is done, like
 LeRobot's own eval.
 
-Phase 2 attaches per-step logging through the `on_step` callback.
+Per-step logging (Phase 2, `dengine/rollout/logger.py`) attaches through two optional hooks: `on_step` sees
+every env step of an active episode, and `on_episode_end` receives each episode's `EpisodeResult` as soon as
+that env finishes, so a logger can flush the episode without waiting for the rest of the batch.
 """
 
 from __future__ import annotations
@@ -45,8 +47,11 @@ class Actor(Protocol):
     def __call__(self, raw_obs: Sequence[dict[str, Any]]) -> np.ndarray: ...  # (B, 2) sim pixels
 
 
-# on_step(env_seed, t, raw_obs_before, action, info_after) for every *active* env and step.
-StepCallback = Callable[[int, int, dict[str, Any], np.ndarray, dict[str, Any]], None]
+# on_step(env_seed, t, action, obs_after, info_after) for every *active* env and step. `obs_after` and
+# `info_after` are what env.step(action) returned, matching the schema's time convention (row/frame t =
+# state after action t).
+StepCallback = Callable[[int, int, np.ndarray, dict[str, Any], dict[str, Any]], None]
+EpisodeCallback = Callable[[EpisodeResult], None]
 
 
 def make_pusht_env():
@@ -65,6 +70,7 @@ def run_episodes(
     batch_size: int,
     make_env: Callable[[], Any] = make_pusht_env,
     on_step: StepCallback | None = None,
+    on_episode_end: EpisodeCallback | None = None,
 ) -> list[EpisodeResult]:
     """Roll out one episode per env seed, `batch_size` at a time. Results are in `env_seeds` order."""
     envs = [make_env() for _ in range(min(batch_size, len(env_seeds)))]
@@ -72,7 +78,7 @@ def run_episodes(
     try:
         for start in range(0, len(env_seeds), batch_size):
             chunk = list(env_seeds[start : start + batch_size])
-            results.extend(_run_chunk(actor, envs[: len(chunk)], chunk, on_step))
+            results.extend(_run_chunk(actor, envs[: len(chunk)], chunk, on_step, on_episode_end))
     finally:
         for e in envs:
             e.close()
@@ -80,7 +86,11 @@ def run_episodes(
 
 
 def _run_chunk(
-    actor: Actor, envs: list, seeds: list[int], on_step: StepCallback | None
+    actor: Actor,
+    envs: list,
+    seeds: list[int],
+    on_step: StepCallback | None,
+    on_episode_end: EpisodeCallback | None,
 ) -> list[EpisodeResult]:
     n = len(envs)
     obs, infos = zip(*(e.reset(seed=s) for e, s in zip(envs, seeds, strict=True)), strict=True)
@@ -91,42 +101,41 @@ def _run_chunk(
     max_cov = np.zeros(n)
     t_max = np.zeros(n, dtype=int)
     last_cov = np.zeros(n)
-    length = np.zeros(n, dtype=int)
     success = np.zeros(n, dtype=bool)
     init_agent = [np.asarray(i["pos_agent"], dtype=float).tolist() for i in infos]
     init_block = [np.asarray(i["block_pose"], dtype=float).tolist() for i in infos]
 
+    results: list[EpisodeResult | None] = [None] * n
     t = 0
     while active.any():
         actions = np.asarray(actor(obs))  # (n, 2); rows of finished envs are ignored
         for i in np.flatnonzero(active):
             new_obs, _, terminated, truncated, info = envs[i].step(actions[i])
             if on_step is not None:
-                on_step(seeds[i], t, obs[i], actions[i], info)
+                on_step(seeds[i], t, actions[i], new_obs, info)
             obs[i] = new_obs
             cov = float(info["coverage"])
             if cov > max_cov[i]:
                 max_cov[i], t_max[i] = cov, t
             last_cov[i] = cov
-            length[i] = t + 1
             success[i] |= bool(info["is_success"])
             if terminated or truncated:
                 active[i] = False
+                results[i] = EpisodeResult(
+                    env_seed=int(seeds[i]),
+                    success=bool(success[i]),
+                    max_coverage=float(max_cov[i]),
+                    t_max_coverage=int(t_max[i]),
+                    final_coverage=float(last_cov[i]),
+                    episode_length=t + 1,
+                    init_agent_pos=init_agent[i],
+                    init_block_pose=init_block[i],
+                )
+                if on_episode_end is not None:
+                    on_episode_end(results[i])
         t += 1
 
-    return [
-        EpisodeResult(
-            env_seed=int(seeds[i]),
-            success=bool(success[i]),
-            max_coverage=float(max_cov[i]),
-            t_max_coverage=int(t_max[i]),
-            final_coverage=float(last_cov[i]),
-            episode_length=int(length[i]),
-            init_agent_pos=init_agent[i],
-            init_block_pose=init_block[i],
-        )
-        for i in range(n)
-    ]
+    return results
 
 
 class LeRobotActor:

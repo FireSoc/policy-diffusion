@@ -197,3 +197,47 @@ frames. That is very likely more than needed for this data size, and it is 12× 
 
 Pilot cost ≈ 1 full run + ~500 eval episodes. If the GPU number makes even one 200k run too expensive,
 fall back to a fixed 100k steps for everything.
+
+## 9. Phase 2: rollout logger acceptance check
+
+Pretrained `lerobot/diffusion_pusht` (sanity only, never a result), DDIM-10, **dev seeds 300000–300049**,
+batch 50, torch seed 0, Mac MPS:
+
+```
+CK=<main checkout>/runs/pretrained/checkpoint
+uv run python -m dengine.eval --checkpoint $CK --seed-start 300000 --n 50 \
+    --out runs/phase2_check/eval_dev_ddim10 --noise-scheduler DDIM --inference-steps 10
+uv run python -m dengine.rollout.logger --checkpoint $CK --arm pretrained --seed-set dev \
+    --seed-start 300000 --n 50 --out runs/phase2_check --noise-scheduler DDIM --inference-steps 10
+```
+
+| | eval.py | logger |
+|---|---|---|
+| Success | 27/50 = 54% (Wilson 40–67%) | 27/50 = 54% |
+| Mean max coverage | 0.8947 | 0.8947 |
+| Wall time (50 episodes) | 304 s (6.1 s/ep) | 281 s (5.6 s/ep) |
+
+Per episode, compared by env seed:
+- `success`, `t_max_coverage`, `episode_length` and `init_*` are **identical** on all 50 episodes.
+- `max_coverage` / `final_coverage` agree to within **3.3e-16** (1 ulp). 6 of 50 episodes are not
+  bit-equal.
+
+The 1-ulp jitter does not come from the logger. **Two runs of `eval.py` itself** on dev seeds 300000–300009
+differ by the same amount (max 6.7e-16), with identical success, t_max and lengths. gym-pusht with
+scripted actions is bit-reproducible both within a process and across processes. So the jitter is
+float nondeterminism in the policy forward pass on MPS. It changes no discrete outcome, and it is far
+below anything that matters. Expect the same on CUDA unless deterministic kernels are forced.
+
+Outputs: `episodes.parquet` (50 rows) and `steps.parquet` (11,372 rows) pass `validate_episodes`,
+`validate_steps` and `validate_consistency`. With `frame_every=10` and `tail_every=4`, the run saved
+1,841 PNG frames (7.2 MB). Logging adds no measurable time: the denoiser dominates (§8).
+
+Frame spot-check (viewed): failed seed 300049 shows the start, the best state at `t_max=162` (block
+rotated off the target, coverage 0.52), and the final frame stuck in the same place. Successful seed
+300000's last frame (t=176) has the block on the target. Seed 300034 never touches the block (max
+coverage 0.0 for 300 steps), which is an early example of `timeout_low`.
+
+**Not yet met:** "a 200-episode logged rollout completes on the target GPU". No GPU is provisioned yet.
+Run it on the target GPU with the trained baseline:
+`uv run python -m dengine.rollout.logger --config configs/base.yaml --arm baseline --train-seed 0 --seed-set selection`.
+The local estimate at DDIM-10 on MPS is ≈ 200 × 5.6 s ≈ 19 min.

@@ -101,6 +101,38 @@ def sampler_tag(noise_scheduler: str, inference_steps: int) -> str:
     return f"{noise_scheduler.lower()}{inference_steps}"
 
 
+def load_actor(
+    checkpoint: str | Path, device: str, noise_scheduler: str, inference_steps: int, torch_seed: int
+):
+    """Seed torch and load `checkpoint` as a runner `Actor`. Shared by eval and the rollout logger so both
+    draw identical diffusion noise for the same (checkpoint, seeds, batch size, device)."""
+    import torch
+
+    from dengine.rollout.runner import LeRobotActor
+
+    # Diffusion sampling draws Gaussian noise from torch's global RNG: seed it so rollouts are reproducible.
+    torch.manual_seed(torch_seed)
+    return LeRobotActor(checkpoint, device, noise_scheduler, inference_steps)
+
+
+def arm_checkpoint_and_seeds(
+    cfg: ExperimentConfig, arm: str, train_seed: int, seed_set: str, n: int | None, step: int | None = None
+) -> tuple[Path, list[int]]:
+    """The (arm, training seed) checkpoint, and the env seeds of `seed_set` (first `n` only, if given).
+
+    `step` picks an intermediate checkpoint (checkpoints/<step:06d>/) instead of the last one.
+    """
+    from dengine.train import checkpoint_path, get_split
+
+    split = get_split(cfg)
+    seeds = {"eval": split.eval_seeds, "selection": split.selection_seeds, "dev": split.dev_seeds}[seed_set]
+    seeds = list(seeds[:n]) if n else list(seeds)
+    ckpt = checkpoint_path(cfg, arm, train_seed)
+    if step:
+        ckpt = ckpt.parent.parent / f"{step:06d}" / "pretrained_model"
+    return ckpt, seeds
+
+
 def evaluate_checkpoint(
     checkpoint: str | Path,
     env_seeds: Sequence[int],
@@ -115,19 +147,15 @@ def evaluate_checkpoint(
 ) -> dict:
     """Roll out `checkpoint` on `env_seeds`; write episodes.parquet + summary.json to `out_dir`."""
     import pandas as pd
-    import torch
 
-    from dengine.rollout.runner import LeRobotActor, run_episodes
+    from dengine.rollout.runner import run_episodes
 
     out_dir = Path(out_dir)
     if (out_dir / "summary.json").exists():
         print(f"[eval] {out_dir} already evaluated; skipping")
         return json.loads((out_dir / "summary.json").read_text())
 
-    # Diffusion sampling draws Gaussian noise from torch's global RNG: seed it so evals are reproducible
-    # for a fixed (checkpoint, seeds, batch_size, device).
-    torch.manual_seed(torch_seed)
-    actor = LeRobotActor(checkpoint, device, noise_scheduler, inference_steps)
+    actor = load_actor(checkpoint, device, noise_scheduler, inference_steps, torch_seed)
     t0 = time.time()
     results = run_episodes(actor, list(env_seeds), batch_size=batch_size)
     wall = time.time() - t0
@@ -168,18 +196,13 @@ def eval_arm_seed(
 
     `step` picks an intermediate checkpoint (checkpoints/<step:06d>/) instead of the last one.
     """
-    from dengine.train import checkpoint_path, get_split, log_compute
+    from dengine.train import log_compute
 
-    split = get_split(cfg)
-    seeds = {"eval": split.eval_seeds, "selection": split.selection_seeds, "dev": split.dev_seeds}[seed_set]
-    seeds = list(seeds[:n]) if n else list(seeds)
+    ckpt, seeds = arm_checkpoint_and_seeds(cfg, arm, train_seed, seed_set, n, step)
     e = cfg.eval
     tag = sampler_tag(e.noise_scheduler, e.inference_steps)
     suffix = (f"_n{n}" if n else "") + (f"_step{step}" if step else "")
     out = cfg.exp_dir / "eval" / arm / f"seed{train_seed}" / f"{seed_set}_{tag}{suffix}"
-    ckpt = checkpoint_path(cfg, arm, train_seed)
-    if step:
-        ckpt = ckpt.parent.parent / f"{step:06d}" / "pretrained_model"
     already = (out / "summary.json").exists()
     device = resolve_device(device if device != "auto" else cfg.train.device)
     summary = evaluate_checkpoint(

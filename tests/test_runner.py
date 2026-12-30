@@ -28,7 +28,9 @@ class FakeEnv:
         ok = cov > 0.95
         trunc = self.t == len(self.SCRIPTS[self.seed]) and not ok
         info = {"coverage": cov, "is_success": ok, "block_pose": [0, 0, 0], "pos_agent": [0, 0]}
-        return {"pixels": self.seed, "agent_pos": np.zeros(2)}, cov, ok, trunc, info
+        # "t" tags the obs with the step that produced it, so tests can check which obs a hook saw.
+        obs = {"pixels": self.seed, "agent_pos": np.zeros(2), "t": self.t - 1}
+        return obs, cov, ok, trunc, info
 
     def close(self):
         pass
@@ -68,6 +70,35 @@ def test_on_step_called_only_for_active_envs():
         [0, 2],
         batch_size=2,
         make_env=FakeEnv,
-        on_step=lambda seed, t, obs, a, info: seen.append((seed, t)),
+        on_step=lambda seed, t, a, obs, info: seen.append((seed, t)),
     )
     assert seen == [(0, 0), (2, 0), (0, 1), (2, 1), (0, 2)]
+
+
+def test_on_step_sees_the_obs_returned_by_that_step():
+    seen = []
+    run_episodes(
+        CountingActor(),
+        [1],
+        batch_size=1,
+        make_env=FakeEnv,
+        on_step=lambda seed, t, a, obs, info: seen.append((t, obs["t"], info["coverage"])),
+    )
+    assert seen == [(0, 0, 0.2), (1, 1, 0.8), (2, 2, 0.6), (3, 3, 0.4)]
+
+
+def test_on_episode_end_fires_when_each_env_finishes():
+    events = []
+    res = run_episodes(
+        CountingActor(),
+        [0, 1, 2],
+        batch_size=3,
+        make_env=FakeEnv,
+        on_step=lambda seed, t, a, obs, info: events.append(("step", seed, t)),
+        on_episode_end=lambda r: events.append(("end", r.env_seed, r.episode_length)),
+    )
+    ends = [e for e in events if e[0] == "end"]
+    assert ends == [("end", 2, 2), ("end", 0, 3), ("end", 1, 4)]  # finishing order, not seed order
+    # Each episode's end comes right after its last step, before any later step of the batch.
+    assert events.index(("end", 2, 2)) == events.index(("step", 2, 1)) + 1
+    assert [r.env_seed for r in res] == [0, 1, 2]
